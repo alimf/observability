@@ -16,7 +16,6 @@ import org.alim.order.domain.Order;
 import org.alim.order.domain.OrderNotFoundException;
 import org.springframework.transaction.annotation.Transactional;
 
-import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -33,7 +32,7 @@ public class OrderService {
 
       Order order = createPendingOrder(userId, request);
 
-    Timer.Sample timer = Timer.start();
+      long startNanos = System.nanoTime();
 
     try {
 
@@ -52,7 +51,7 @@ public class OrderService {
 
     } finally {
 
-      timer.stop(metrics.orderCreationDuration());
+        metrics.recordOrderCreationDuration(System.nanoTime() - startNanos);
     }
   }
 

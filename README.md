@@ -1,8 +1,9 @@
 # Observability
 
 A small microservice system (API gateway, user service, order service) built to exercise a local observability stack:
-Prometheus metrics, OpenTelemetry traces to Tempo, logs through Alloy to Loki, Grafana dashboards, and Alertmanager
-alerts. Payment is simulated so failures, retries, and circuit-breaker trips actually happen.
+vendor-neutral OpenTelemetry telemetry (traces, metrics and logs over OTLP through an OpenTelemetry Collector to
+Tempo, Prometheus and Loki), Grafana dashboards, and Alertmanager alerts. Payment is simulated so failures, retries, and
+circuit-breaker trips actually happen.
 
 ## Architecture
 
@@ -50,7 +51,7 @@ Design decisions:
 - Java 27 Gradle toolchain; compilation targets Java 21 bytecode (`options.release = 21`) for compatibility with the
   Spring Framework version managed by Spring Boot 3.4.2.
 - Spring Boot 3.4.2, Spring Cloud 2024.0.0 (gateway), Spring Security OAuth2 resource server, Spring Data JPA, Flyway.
-- PostgreSQL 16, Micrometer/Prometheus, OpenTelemetry, Resilience4j.
+- PostgreSQL 16, OpenTelemetry (API + Java agent + Collector), Resilience4j.
 
 ## Run locally
 
@@ -70,12 +71,13 @@ With no JWT keys configured, the user service generates an ephemeral RSA key pai
 tokens stop working after it restarts. For stable keys, set `JWT_PRIVATE_KEY` (PKCS#8 PEM) and `JWT_PUBLIC_KEY`
 (X.509 PEM).
 
-| Service         | URL                     |
-|-----------------|-------------------------|
-| Grafana         | <http://localhost:3000> |
-| Prometheus      | <http://localhost:9090> |
-| Alertmanager    | <http://localhost:9093> |
-| Tempo query API | <http://localhost:3200> |
+| Service         | URL                                                                           |
+|-----------------|-------------------------------------------------------------------------------|
+| Grafana         | <http://localhost:3000>                                                       |
+| Prometheus      | <http://localhost:9090>                                                       |
+| Alertmanager    | <http://localhost:9093>                                                       |
+| Tempo query API | <http://localhost:3200>                                                       |
+| OTel Collector  | OTLP `localhost:4318` (HTTP), `:4317` (gRPC); health <http://localhost:13133> |
 
 ## API
 
@@ -113,33 +115,39 @@ breaker at its failure threshold.
 
 ## Observability
 
-Each service exposes `/actuator/health` and `/actuator/prometheus`, exports traces over OTLP HTTP to Tempo
-(`http://localhost:4318/v1/traces`, sampling default `1.0`), and writes ECS JSON logs to `logs/<service-name>.log`,
-which
-Alloy ships to Loki. A request carries one `X-Request-Id` and one trace across gateway and services.
+Services are instrumented with the vendor-neutral OpenTelemetry API; `bootRun` attaches the OpenTelemetry Java agent
+(`deploy/otel/agent.properties`), which exports **traces, metrics and logs over OTLP** to the OpenTelemetry Collector
+(`deploy/otel/collector.yaml`). The collector is the only component that knows the backends: traces go to Tempo,
+metrics to Prometheus (OTLP receiver), logs to Loki (OTLP endpoint). Changing backend means editing the collector's
+exporters, not the apps. Each service also exposes `/actuator/health`, and writes ECS JSON logs to the console. A
+request
+carries one `X-Request-Id` and one W3C trace across gateway and services; `trace_id` is a field on every log line in
+Loki.
 
-- Prometheus jobs: `api-gateway`, `user-service`, `order-service`.
-- Custom metrics: order service `orders.created`, `orders.creation.failures`, `orders.payment.success`,
-  `orders.creation.duration`; user service `users.registered`, `users.logins{outcome}`.
+- Metrics are pushed, not scraped. Prometheus `job` is the service name: `api-gateway`, `user-service`, `order-service`.
+  HTTP metrics follow OTel semantic conventions (`http_server_request_duration_seconds_*`).
+- Custom metrics (OTel metrics API): order service `orders.created`, `orders.creation.failures`,
+  `orders.payment.success`, `orders.creation.duration`, `resilience4j.circuitbreaker.state`; user service
+  `users.registered`, `users.logins{outcome}`.
 - Alerts: `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`,
   `PaymentCircuitBreakerOpen`. Alertmanager's receiver is intentionally empty; configure one in
   `deploy/alertmanager/alertmanager.yml`.
 
-`/actuator/**` is unauthenticated so Prometheus can scrape it. Do not expose these ports to an untrusted network;
+`/actuator/**` is unauthenticated. Do not expose these ports to an untrusted network;
 in a real deployment, move management endpoints to a separate internal port.
 
 ## Configuration
 
 Each service has its own `src/main/resources/application.yaml`. Useful overrides:
 
-| Variable                                                                  | Service     | Default                                                    |
-|---------------------------------------------------------------------------|-------------|------------------------------------------------------------|
-| `DB_USERNAME` / `DB_PASSWORD`                                             | user, order | `user_service` / `order_service` (same as name)            |
-| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`                                      | user        | empty → ephemeral dev keys                                 |
-| `JWT_ISSUER` / `JWT_AUDIENCE`                                             | user, order | `http://localhost:8081` / `observability-api` (must match) |
-| `USER_SERVICE_JWKS_URI`                                                   | order       | `http://localhost:8081/.well-known/jwks.json`              |
-| `USER_SERVICE_URL` / `ORDER_SERVICE_URL`                                  | gateway     | `http://localhost:8081` / `:8082`                          |
-| `TRACING_SAMPLING_PROBABILITY`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_PATH` | all         | `1.0`, Tempo on localhost, `logs`                          |
+| Variable                                                      | Service     | Default                                                    |
+|---------------------------------------------------------------|-------------|------------------------------------------------------------|
+| `DB_USERNAME` / `DB_PASSWORD`                                 | user, order | `user_service` / `order_service` (same as name)            |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`                          | user        | empty → ephemeral dev keys                                 |
+| `JWT_ISSUER` / `JWT_AUDIENCE`                                 | user, order | `http://localhost:8081` / `observability-api` (must match) |
+| `USER_SERVICE_JWKS_URI`                                       | order       | `http://localhost:8081/.well-known/jwks.json`              |
+| `USER_SERVICE_URL` / `ORDER_SERVICE_URL`                      | gateway     | `http://localhost:8081` / `:8082`                          |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER` / `_ARG` | all         | `http://localhost:4318`, always-on (any standard `OTEL_*`) |
 
 ## Tests
 

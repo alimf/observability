@@ -7,9 +7,8 @@ dependencies {
     implementation 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
 
-    implementation 'io.micrometer:micrometer-registry-prometheus'
-    implementation 'io.micrometer:micrometer-tracing-bridge-otel'
-    implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+    // Telemetry: no exporter/registry dependencies. The OpenTelemetry Java agent (see root build.gradle)
+    // supplies the SDK and exports traces, metrics and logs over OTLP.
 
     implementation 'io.github.resilience4j:resilience4j-spring-boot3:2.2.0'
 

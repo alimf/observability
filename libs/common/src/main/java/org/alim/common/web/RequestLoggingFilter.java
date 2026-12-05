@@ -16,9 +16,9 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Assigns each request a correlation ID and writes one structured log line
- * when the request completes. Ordered after Spring's
- * ServerHttpObservationFilter (HIGHEST_PRECEDENCE + 1) so the trace context,
- * and with it traceId/spanId in the MDC, already exists; ordered before
+ * when the request completes. Ordered after the OpenTelemetry agent has started
+ * the server span, so the trace context, and with it trace_id/span_id in the MDC,
+ * already exists; ordered before
  * Spring Security so rejected requests are logged too (see
  * {@link org.alim.common.CommonAutoConfiguration}, which registers it at that order).
  * <p>

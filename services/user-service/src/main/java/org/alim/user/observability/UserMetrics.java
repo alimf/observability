@@ -2,48 +2,54 @@ package org.alim.user.observability;
 
 import org.springframework.stereotype.Component;
 
-import io.micrometer.core.instrument.Counter;
-import io.micrometer.core.instrument.MeterRegistry;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongCounter;
 
 /**
- * Exported to Prometheus as {@code users_registered_total} and
- * {@code users_logins_total{outcome="success|failure"}}.
+ * Recorded through the OpenTelemetry metrics API; a Prometheus-compatible backend sees
+ * {@code users_registered_total} and {@code users_logins_total{outcome="success|failure"}}.
  */
 @Component
 public class UserMetrics {
 
-    private final Counter registered;
+    private static final AttributeKey<String> OUTCOME = AttributeKey.stringKey("outcome");
 
-    private final Counter loginSuccess;
+    private static final Attributes SUCCESS = Attributes.of(OUTCOME, "success");
 
-    private final Counter loginFailure;
+    private static final Attributes FAILURE = Attributes.of(OUTCOME, "failure");
 
-    public UserMetrics(MeterRegistry registry) {
+    private final LongCounter registered;
 
-        registered = Counter.builder("users.registered")
-                .description("Number of users registered")
-                .register(registry);
+    private final LongCounter logins;
 
-        loginSuccess = Counter.builder("users.logins")
-                .description("Login attempts by outcome")
-                .tag("outcome", "success")
-                .register(registry);
+    public UserMetrics(OpenTelemetry openTelemetry) {
 
-        loginFailure = Counter.builder("users.logins")
-                .description("Login attempts by outcome")
-                .tag("outcome", "failure")
-                .register(registry);
+        var meter = openTelemetry.getMeter("org.alim.user");
+
+        registered = meter.counterBuilder("users.registered")
+                .setDescription("Number of users registered")
+                .build();
+
+        logins = meter.counterBuilder("users.logins")
+                .setDescription("Login attempts by outcome")
+                .build();
+
+        // Create both series up front so the failure/success ratio is defined from the first scrape.
+        logins.add(0, SUCCESS);
+        logins.add(0, FAILURE);
     }
 
     public void userRegistered() {
-        registered.increment();
+        registered.add(1);
     }
 
     public void loginSucceeded() {
-        loginSuccess.increment();
+        logins.add(1, SUCCESS);
     }
 
     public void loginFailed() {
-        loginFailure.increment();
+        logins.add(1, FAILURE);
     }
 }

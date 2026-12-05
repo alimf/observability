@@ -10,18 +10,10 @@ alerting:
 rule_files:
   - /etc/prometheus/alerts.yml
 
+# Application metrics are NOT scraped: services push OTLP to the OpenTelemetry Collector, which forwards
+# to Prometheus' OTLP receiver (job = service.name, instance = service.instance.id). Only infrastructure
+# that has no OTel instrumentation is scraped here.
 scrape_configs:
-  - job_name: api-gateway
-    metrics_path: /actuator/prometheus
+  - job_name: 'macbook'
     static_configs:
-      - targets: ["host.docker.internal:8080"]
-
-  - job_name: user-service
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: [ "host.docker.internal:8081" ]
-
-  - job_name: order-service
-    metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: [ "host.docker.internal:8082" ]
+      - targets: [ 'host.docker.internal:9100' ]

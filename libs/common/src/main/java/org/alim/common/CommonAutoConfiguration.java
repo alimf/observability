@@ -25,6 +25,9 @@ import org.alim.common.web.RequestLoggingFilter;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.OpenTelemetry;
+
 /**
  * Platform defaults for every servlet service. Runs before Boot's own security
  * auto-configuration so the stateless JWT chain below replaces its form-login default.
@@ -36,7 +39,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class CommonAutoConfiguration {
 
     /**
-     * After Spring's ServerHttpObservationFilter (HIGHEST_PRECEDENCE + 1) so traceId/spanId
+     * The OpenTelemetry API entry point. With the Java agent attached this is the agent's SDK
+     * (traces, metrics and logs all leave over OTLP); without it (tests) it is a no-op.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public OpenTelemetry openTelemetry() {
+        return GlobalOpenTelemetry.get();
+    }
+
+    /**
+     * After the agent's server span is started (it wraps the servlet container) so trace_id/span_id
      * are already in the MDC, and before Spring Security so rejected requests are logged too.
      */
     @Bean
@@ -91,7 +104,7 @@ public class CommonAutoConfiguration {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> {
-                    // Prometheus scrapes without credentials. Move management to its own port when deploying.
+                    // The collector/probes reach health without credentials. Move management to its own port when deploying.
                     authorize.requestMatchers("/actuator/**").permitAll();
                     properties.publicPaths().forEach(entry -> permit(authorize, entry));
                     authorize.anyRequest().authenticated();

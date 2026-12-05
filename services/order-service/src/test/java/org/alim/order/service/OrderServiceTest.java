@@ -20,8 +20,6 @@ import org.alim.order.domain.OrderStateException;
 import org.alim.order.domain.Order;
 import org.alim.order.domain.OrderStatus;
 
-import io.micrometer.core.instrument.Timer;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,8 +51,6 @@ class OrderServiceTest {
     orderService = new OrderService(orderRepository, paymentClient, metrics);
       lenient().when(orderRepository.save(any(Order.class)))
       .thenAnswer(invocation -> invocation.getArgument(0));
-      lenient().when(metrics.orderCreationDuration())
-            .thenReturn(Timer.builder("orders.creation.duration").register(new SimpleMeterRegistry()));
   }
 
   @Test

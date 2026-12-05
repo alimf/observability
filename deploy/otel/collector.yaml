@@ -1,0 +1,75 @@
+# OpenTelemetry Collector: the single, vendor-neutral entry point for all telemetry.
+# Services speak only OTLP to this collector; the exporters below are the ONLY place that knows
+# about Tempo, Prometheus and Loki. To switch backend (Jaeger, Mimir, Datadog, Grafana Cloud, ...)
+# change an exporter here -- no application change or redeploy.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  # First in every pipeline: drop data rather than OOM the collector.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 100
+
+  # Fills in the environment if an app did not set one.
+  resource/defaults:
+    attributes:
+      - key: deployment.environment.name
+        value: local
+        action: insert
+
+  batch:
+    timeout: 5s
+
+exporters:
+  # Traces -> Tempo (OTLP).
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+    tls:
+      insecure: true
+
+  # Metrics -> Prometheus' native OTLP receiver (--web.enable-otlp-receiver).
+  otlphttp/prometheus:
+    endpoint: http://prometheus:9090/api/v1/otlp
+    tls:
+      insecure: true
+
+  # Logs -> Loki's native OTLP endpoint. trace_id/span_id/requestId become structured metadata.
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+
+  # Collector's own telemetry is on :8888; `debug` is handy when troubleshooting a pipeline.
+  # debug:
+  #   verbosity: detailed
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [ health_check ]
+  pipelines:
+    traces:
+      receivers: [ otlp ]
+      processors: [ memory_limiter, resource/defaults, batch ]
+      exporters: [ otlphttp/tempo ]
+    metrics:
+      receivers: [ otlp ]
+      processors: [ memory_limiter, resource/defaults, batch ]
+      exporters: [ otlphttp/prometheus ]
+    logs:
+      receivers: [ otlp ]
+      processors: [ memory_limiter, resource/defaults, batch ]
+      exporters: [ otlphttp/loki ]
+  telemetry:
+    metrics:
+      level: basic

@@ -23,8 +23,3 @@ app:
     issuer: http://localhost:8081
     audience: observability-api
     access-token-ttl: 1h
-
-management:
-  tracing:
-    sampling:
-      probability: 0

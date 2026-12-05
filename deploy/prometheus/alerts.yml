@@ -2,14 +2,19 @@ groups:
   - name: platform
     rules:
 
+      # Services push metrics (OTLP), so there is no `up` series. Every export also refreshes the
+      # `target_info` series for the service, so "no samples for 2 minutes" means it stopped reporting.
       - alert: ServiceDown
-        expr: up{job=~"api-gateway|user-service|order-service"} == 0
+        expr: |
+          absent_over_time(target_info{job="api-gateway"}[2m])
+          or absent_over_time(target_info{job="user-service"}[2m])
+          or absent_over_time(target_info{job="order-service"}[2m])
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.job }} is unreachable"
-          description: "Prometheus has not been able to scrape {{ $labels.job }} for 1 minute."
+          summary: "{{ $labels.job }} stopped reporting telemetry"
+          description: "No OTLP metrics have been received from {{ $labels.job }} for 2 minutes (service down or collector pipeline broken)."
 
   - name: user-service
     rules:
@@ -36,7 +41,7 @@ groups:
         expr: |
           rate(orders_creation_failures_total[5m])
           /
-          clamp_min(rate(orders_total[5m]), 1e-9)
+          clamp_min(rate(orders_created_total[5m]), 1e-9)
           > 0.2
         for: 5m
         labels:

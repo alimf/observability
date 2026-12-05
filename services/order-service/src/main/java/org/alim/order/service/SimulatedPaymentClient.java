@@ -8,7 +8,8 @@ import org.springframework.stereotype.Component;
 
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
-import io.micrometer.observation.annotation.Observed;
+import io.opentelemetry.instrumentation.annotations.SpanAttribute;
+import io.opentelemetry.instrumentation.annotations.WithSpan;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -25,9 +26,10 @@ public class SimulatedPaymentClient implements PaymentClient {
   @Override
   @Retry(name = "paymentClient")
   @CircuitBreaker(name = "paymentClient")
-  // Innermost aspect (unordered), so every retry attempt gets its own span.
-  @Observed(name = "payment.authorize", contextualName = "payment authorize")
-  public void authorize(UUID orderId, BigDecimal amount) {
+  // Woven by the OpenTelemetry agent into the method itself, i.e. inside the Retry aspect,
+  // so every retry attempt gets its own span.
+  @WithSpan("payment authorize")
+  public void authorize(@SpanAttribute("order.id") UUID orderId, BigDecimal amount) {
 
     simulateNetworkLatency();
 

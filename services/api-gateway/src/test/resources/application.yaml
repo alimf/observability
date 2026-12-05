@@ -14,8 +14,3 @@ spring:
           uri: http://localhost:0
           predicates:
             - Path=/api/v1/orders/**
-
-management:
-  tracing:
-    sampling:
-      probability: 0

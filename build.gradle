@@ -55,6 +55,27 @@ subprojects {
 // Deployable services are Spring Boot apps; libs/* are plain libraries.
 configure(subprojects.findAll { it.path.startsWith(':services:') }) {
     apply plugin: 'org.springframework.boot'
+
+    // OpenTelemetry Java agent: the only place the OTel SDK/exporters come from. Services code against
+    // the vendor-neutral API; where telemetry goes is decided by OTEL_* env vars / the properties file.
+    configurations {
+        otelAgent {
+            canBeConsumed = false
+            transitive = false
+        }
+    }
+
+    dependencies {
+        otelAgent 'io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0'
+    }
+
+    tasks.named('bootRun') {
+        doFirst {
+            jvmArgs "-javaagent:${configurations.otelAgent.singleFile}",
+                    "-Dotel.javaagent.configuration-file=${rootProject.file('deploy/otel/agent.properties')}"
+        }
+        environment 'OTEL_SERVICE_NAME', project.name
+    }
 }
 
 configure(subprojects.findAll { it.path.startsWith(':libs:') }) {
