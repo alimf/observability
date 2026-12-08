@@ -60,7 +60,14 @@ curl -i -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"amount": 42.00}'
 ```
 
-**4. Open Grafana** at <http://localhost:3000> and look at the orders dashboard, traces and logs.
+**4. Ask the AI assistant** (needs `ANTHROPIC_API_KEY` set for the order service):
+
+```bash
+curl -s -X POST localhost:8080/api/v1/chat -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"message": "What did I order and was it paid?"}'
+```
+
+**5. Open Grafana** at <http://localhost:3000> and look at the orders dashboard, traces and logs.
 
 ### Local URLs
 
@@ -101,7 +108,7 @@ curl -i -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" \
 |--------------------------|----------------------------------------------------------------------------------------|
 | `services/api-gateway`   | Single entry point. Routes requests by path (Spring Cloud Gateway, reactive).          |
 | `services/user-service`  | Registration, login, profile. The **only** service that issues tokens.                 |
-| `services/order-service` | Orders and the simulated payment client. Verifies tokens itself.                       |
+| `services/order-service` | Orders, the simulated payment client and the AI order assistant (Spring AI + Claude).  |
 | `libs/common`            | Shared plumbing for servlet services: request logging, error format, JWT security.     |
 
 ### Key design decisions
@@ -144,6 +151,7 @@ All calls go through the gateway: `http://localhost:8080/api/v1`
 | `GET`   | `/orders`      | bearer | Caller's orders, newest first. `?page=0&size=20` (max 100).   |
 | `GET`   | `/orders/{id}` | bearer | One of the caller's orders.                                   |
 | `PATCH` | `/orders/{id}` | bearer | `{"status": "CANCELLED"}`; `409` if it can't be cancelled.    |
+| `POST`  | `/chat`        | bearer | Ask the AI assistant about **your** orders. `{"message": "..."}` → `{"reply": "..."}` |
 
 **Status codes**
 
@@ -154,7 +162,7 @@ All calls go through the gateway: `http://localhost:8080/api/v1`
 | `404` | Unknown order, or an order you don't own      |
 | `409` | Conflict (email taken, can't cancel)          |
 | `502` | Payment declined                              |
-| `503` | Payment circuit breaker is open               |
+| `503` | Payment circuit breaker is open, or the AI assistant is unavailable |
 
 ---
 
@@ -197,6 +205,8 @@ Each service reads `src/main/resources/application.yaml`. Override with environm
 | `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order | `http://localhost:8081` / `observability-api`        |
 | `USER_SERVICE_JWKS_URI`                        | order       | `http://localhost:8081/.well-known/jwks.json`        |
 | `USER_SERVICE_URL` / `ORDER_SERVICE_URL`       | gateway     | `http://localhost:8081` / `http://localhost:8082`    |
+| `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
+| `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
 ---
@@ -231,6 +241,7 @@ Tests use an in-memory H2 database, so **no Docker is needed**.
 | Not sure which task to run                                 | `./gradlew tasks` or `./gradlew help --task <task>`                  |
 | Database `user_db` / `order_db` missing                    | `docker compose down -v`, then `up -d` (⚠️ deletes local data).      |
 | Tokens rejected after restarting user service              | Temporary keys changed. Log in again, or set `JWT_*_KEY` variables.  |
+| `/chat` returns `503 ASSISTANT_UNAVAILABLE`                | Set `ANTHROPIC_API_KEY` before `bootRun`; the log line names the cause. |
 | Is Loki / the Collector up?                                | `curl localhost:3100/ready` · `curl localhost:13133`                 |
 
 ---

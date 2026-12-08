@@ -12,6 +12,9 @@ dependencies {
 
     implementation 'io.github.resilience4j:resilience4j-spring-boot4:2.4.0'
 
+    // Spring AI (version from the spring-ai-bom in the root build.gradle). Chat model: Anthropic Claude.
+    implementation 'org.springframework.ai:spring-ai-starter-model-anthropic'
+
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.springframework.security:spring-security-test'
     testRuntimeOnly 'com.h2database:h2'

@@ -22,3 +22,8 @@ spring:
           jwk-set-uri: http://localhost:0/.well-known/jwks.json
           issuer-uri: http://localhost:8081
           audiences: observability-api
+
+  ai:
+    anthropic:
+      # Never called in tests: ChatControllerTest mocks OrderAssistant.
+      api-key: test-key

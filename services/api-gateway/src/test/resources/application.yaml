@@ -15,4 +15,4 @@ spring:
             - id: order-service
               uri: http://localhost:0
               predicates:
-                - Path=/api/v1/orders/**
+                - Path=/api/v1/orders/**,/api/v1/chat
