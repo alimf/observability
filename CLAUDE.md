@@ -100,7 +100,10 @@ rolled back when the payment exception is rethrown (so `FAILED` orders are never
   metrics have no `up` series.
 - **Schema**: each service owns its own database and Flyway migrations (`src/main/resources/db/migration`, naming
   `V1.001__...sql`) in `user_schema` / `order_schema` inside `user_db` / `order_db`. Databases and login roles are
-  created by `deploy/postgres/init-databases.sql`, which only runs when the Postgres volume is first created.
+  created by `deploy/postgres/init-databases.sql`, run by the one-shot `postgres-init` Compose service on every `up`
+  (idempotent: creates missing roles/databases, resets role passwords from `USER_DB_PASSWORD`/`ORDER_DB_PASSWORD`,
+  defaults = role names = the services' `DB_PASSWORD` defaults). It is not in `docker-entrypoint-initdb.d`, so it
+  also works on volumes created before it existed; keep it idempotent.
   Hibernate runs with `ddl-auto: validate`, so entity changes need a matching new migration.
 - **Tests**: each service's `src/test/resources/application.yaml` *shadows* (does not merge with) its main
   `application.yaml`, because they share a file name. It sets H2 in PostgreSQL mode and `ddl-auto: create-drop`,

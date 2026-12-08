@@ -3,23 +3,47 @@
 # They push traces, metrics and logs over OTLP (via the OpenTelemetry Java agent) to the collector on :4318.
 services:
 
+  # Admin account only (used by postgres-init). The services log in with their own roles below.
   postgres:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: observability
       POSTGRES_USER: observability
-      POSTGRES_PASSWORD: observability
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-observability}
     ports:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      # Creates user_db and order_db (one database per service) on first start only.
-      - ./deploy/postgres/init-databases.sql:/docker-entrypoint-initdb.d/10-init-databases.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U observability"]
+      test: ["CMD-SHELL", "pg_isready -U observability -d observability"]
       interval: 5s
       timeout: 5s
       retries: 5
+
+  # Creates the per-service roles and databases (user_service/user_db, order_service/order_db) and sets their
+  # passwords. Runs on every `up` and is idempotent, so it also repairs a volume created before this script existed.
+  # Passwords must match each service's DB_PASSWORD (both default to the role name).
+  postgres-init:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: observability
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:-observability}
+      PGDATABASE: observability
+    command:
+      - psql
+      - -v
+      - user_password=${USER_DB_PASSWORD:-user_service}
+      - -v
+      - order_password=${ORDER_DB_PASSWORD:-order_service}
+      - -f
+      - /init/init-databases.sql
+    volumes:
+      - ./deploy/postgres/init-databases.sql:/init/init-databases.sql:ro
+    restart: "no"
 
   prometheus:
     image: prom/prometheus:v2.54.1

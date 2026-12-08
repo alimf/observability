@@ -205,7 +205,9 @@ Each service reads `src/main/resources/application.yaml`. Override with environm
 
 | Variable                                       | Used by     | Default                                              |
 |------------------------------------------------|-------------|------------------------------------------------------|
-| `DB_USERNAME` / `DB_PASSWORD`                  | user, order | `user_service` / `order_service`                     |
+| `DB_USERNAME` / `DB_PASSWORD`                  | user, order | `user_service` / `order_service` (role name = password) |
+| `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD`       | Compose     | `user_service` / `order_service`; must equal each service's `DB_PASSWORD` |
+| `POSTGRES_ADMIN_PASSWORD`                      | Compose     | `observability` (admin account; applied only when the volume is created) |
 | `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`           | user        | empty → temporary dev keys                           |
 | `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order | `http://localhost:8081` / `observability-api`        |
 | `USER_SERVICE_JWKS_URI`                        | order       | `http://localhost:8081/.well-known/jwks.json`        |
@@ -245,7 +247,8 @@ Tests use an in-memory H2 database, so **no Docker is needed**.
 | `Unsupported class file major version 71`                  | Stale Gradle daemon. Run `./gradlew --stop`, then build again.       |
 | Build fails, error unclear                                 | Re-run with `--stacktrace` (or `--info` for full logs).              |
 | Not sure which task to run                                 | `./gradlew tasks` or `./gradlew help --task <task>`                  |
-| Database `user_db` / `order_db` missing                    | `docker compose down -v`, then `up -d` (⚠️ deletes local data).      |
+| `role "order_service" does not exist` / database missing   | Run `docker compose up -d` again: `postgres-init` creates them (keeps data). Check `docker compose logs postgres-init`. |
+| `password authentication failed` for a service role       | Compose `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` and the service's `DB_PASSWORD` differ; align them and re-run `up -d`. |
 | Tokens rejected after restarting user service              | Temporary keys changed. Log in again, or set `JWT_*_KEY` variables.  |
 | `/chat` returns `503 ASSISTANT_UNAVAILABLE`                | Set `ANTHROPIC_API_KEY` before `bootRun`; the log line names the cause. |
 | Is Loki / the Collector up?                                | `curl localhost:3100/ready` · `curl localhost:13133`                 |
