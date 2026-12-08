@@ -1,0 +1,40 @@
+### API gateway (:8080): routing and request ids. Business calls are in user-service.http / order-service.http
+### (use the "gateway" environment to send them through here).
+
+### Health
+GET {{gateway}}/actuator/health
+
+### Liveness probe
+GET {{gateway}}/actuator/health/liveness
+
+### Info
+GET {{gateway}}/actuator/info
+
+### Request id: the gateway keeps a client-supplied X-Request-Id (letters, digits, . _ -, max 64; else replaced) and returns it
+GET {{gateway}}/api/v1/users/me
+X-Request-Id: my-test-request-1
+
+> {%
+    client.test("request id echoed", () => {
+        client.assert(response.headers.valueOf("X-Request-Id") === "my-test-request-1",
+            "got " + response.headers.valueOf("X-Request-Id"));
+    });
+%}
+
+### Request id: generated when the client sends none (the 401 is expected: no token)
+GET {{gateway}}/api/v1/users/me
+
+> {%
+    client.test("request id generated", () => {
+        client.assert(!!response.headers.valueOf("X-Request-Id"), "no X-Request-Id header");
+    });
+%}
+
+### Routed to user-service (401 without a token proves the route works)
+GET {{gateway}}/api/v1/users/me
+
+### Routed to order-service
+GET {{gateway}}/api/v1/orders
+
+### 404: no route for this path (also /.well-known/jwks.json, which stays internal)
+GET {{gateway}}/api/v1/unknown

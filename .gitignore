@@ -38,3 +38,6 @@ out/
 
 ### Application logs ###
 logs/
+
+### IntelliJ HTTP Client private environment (secrets)
+http/http-client.private.env.json

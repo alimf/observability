@@ -1,0 +1,89 @@
+### User service (:8081): registration, login, profile, public keys.
+### Pick an environment in IntelliJ: "gateway" (everything through :8080) or "direct" (service ports).
+### Run "Log in" first: it saves the token that every authenticated request in this folder uses.
+
+### Register (201 + Location). Running it again for the same email returns 409, which is fine.
+POST {{userService}}/api/v1/users
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}",
+  "displayName": "{{displayName}}"
+}
+
+> {%
+    client.test("created, or already registered", () => {
+        client.assert(response.status === 201 || response.status === 409, "status " + response.status);
+    });
+%}
+
+### Log in: saves {{token}} for the other requests
+POST {{userService}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+> {%
+    client.test("token issued", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.token_type === "Bearer", "token_type " + response.body.token_type);
+    });
+    client.global.set("token", response.body.access_token);
+%}
+
+### My profile
+GET {{userService}}/api/v1/users/me
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("profile of the logged-in user", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.email === request.environment.get("email"), "email " + response.body.email);
+    });
+%}
+
+### Public keys used by other services to verify tokens (JWKS). Internal: not routed by the gateway, so direct port.
+GET http://localhost:8081/.well-known/jwks.json
+
+###
+### Error cases
+###
+
+### 400: validation errors list each field
+POST {{userService}}/api/v1/users
+Content-Type: application/json
+
+{
+  "email": "not-an-email",
+  "password": "short",
+  "displayName": ""
+}
+
+### 401: wrong password (same response as an unknown email)
+POST {{userService}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "wrong-password"
+}
+
+### 401: no token
+GET {{userService}}/api/v1/users/me
+
+###
+### Health (direct port only: the gateway doesn't route /actuator to services)
+###
+
+### Health
+GET http://localhost:8081/actuator/health
+
+### Readiness probe
+GET http://localhost:8081/actuator/health/readiness
+
+### Info
+GET http://localhost:8081/actuator/info

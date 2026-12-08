@@ -74,6 +74,10 @@ curl -s -X POST localhost:8080/api/v1/chat -H "Authorization: Bearer $TOKEN" \
 
 **5. Open Grafana** at <http://localhost:3000> and look at the orders dashboard, traces and logs.
 
+> [!TIP]
+> Prefer clicking to curl? The [`http/`](http/README.md) folder has ready-to-run requests for every service
+> (IntelliJ HTTP Client), with the login token and ids passed along automatically.
+
 ### Local URLs
 
 | Tool            | URL                                                                     |

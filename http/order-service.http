@@ -1,0 +1,125 @@
+### Order service (:8082): orders and the AI order assistant.
+### Needs {{token}}: run "Log in" below (or in user-service.http) first.
+
+### Log in (same as in user-service.http, so this file works on its own)
+POST {{userService}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+> {% client.global.set("token", response.body.access_token); %}
+
+###
+### Orders
+###
+
+### Create an order (201 + Location). Saves {{orderId}}. Payment is simulated: ~10% end in 502 PAYMENT_FAILED.
+POST {{orderService}}/api/v1/orders
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "amount": 42.50
+}
+
+> {%
+    client.test("order created", () => {
+        client.assert(response.status === 201, "status " + response.status);
+    });
+    if (response.status === 201) {
+        client.global.set("orderId", response.body.id);
+    }
+%}
+
+### My orders, newest first (size 1-100)
+GET {{orderService}}/api/v1/orders?page=0&size=20
+Authorization: Bearer {{token}}
+
+### One order
+GET {{orderService}}/api/v1/orders/{{orderId}}
+Authorization: Bearer {{token}}
+
+### Cancel it (a second cancel returns 409)
+PATCH {{orderService}}/api/v1/orders/{{orderId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "status": "CANCELLED"
+}
+
+###
+### Order assistant (needs ANTHROPIC_API_KEY on the order service; without it: 503 ASSISTANT_UNAVAILABLE)
+###
+
+### New conversation: saves {{conversationId}}
+POST {{orderService}}/api/v1/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "What did I order, and was it paid?"
+}
+
+> {%
+    client.test("assistant answered", () => {
+        client.assert(response.status === 200, "status " + response.status);
+    });
+    if (response.status === 200) {
+        client.global.set("conversationId", response.body.conversationId);
+    }
+%}
+
+### Follow-up in the same conversation (the assistant remembers earlier turns).
+### Returns 400 if the request above didn't succeed, because {{conversationId}} was never saved.
+POST {{orderService}}/api/v1/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "And how much was it?",
+  "conversationId": "{{conversationId}}"
+}
+
+###
+### Error cases
+###
+
+### 400: amount must be positive
+POST {{orderService}}/api/v1/orders
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "amount": -5
+}
+
+### 404: unknown order (someone else's order also returns 404)
+GET {{orderService}}/api/v1/orders/00000000-0000-0000-0000-000000000000
+Authorization: Bearer {{token}}
+
+### 404: unknown conversation
+POST {{orderService}}/api/v1/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "hi",
+  "conversationId": "00000000-0000-0000-0000-000000000000"
+}
+
+### 401: no token
+GET {{orderService}}/api/v1/orders
+
+###
+### Health (direct port only: the gateway doesn't route /actuator to services)
+###
+
+### Health (includes the payment circuit breaker)
+GET http://localhost:8082/actuator/health
+
+### Readiness probe
+GET http://localhost:8082/actuator/health/readiness

@@ -51,7 +51,8 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       # Metrics arrive as OTLP pushes from the collector (POST /api/v1/otlp/v1/metrics).
-      - --web.enable-otlp-receiver
+      # Prometheus 2.x spelling; Prometheus 3 renamed it --web.enable-otlp-receiver (and changes metric naming).
+      - --enable-feature=otlp-write-receiver
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro

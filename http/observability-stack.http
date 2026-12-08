@@ -1,0 +1,34 @@
+### Observability stack from docker-compose.yml: health checks and handy queries.
+
+### OpenTelemetry Collector health
+GET http://localhost:13133
+
+### Loki ready (503 "waiting for 15s after being ready" right after start is normal)
+GET http://localhost:3100/ready
+
+### Loki: recent order-service logs (trace_id / requestId are structured metadata, filter with | trace_id="...")
+GET http://localhost:3100/loki/api/v1/query_range?query=%7Bservice_name%3D%22order-service%22%7D&limit=20
+
+### Prometheus ready
+GET http://localhost:9090/-/ready
+
+### Prometheus: which services are sending metrics (job = service name)
+GET http://localhost:9090/api/v1/query?query=target_info
+
+### Prometheus: orders created per service
+GET http://localhost:9090/api/v1/query?query=sum%20by%20(job)%20(orders_created_total)
+
+### Prometheus: firing alerts
+GET http://localhost:9090/api/v1/alerts
+
+### Alertmanager ready
+GET http://localhost:9093/-/ready
+
+### Tempo ready
+GET http://localhost:3200/ready
+
+### Tempo: recent order-service traces
+GET http://localhost:3200/api/search?tags=service.name%3Dorder-service&limit=10
+
+### Grafana health
+GET http://localhost:3000/api/health
