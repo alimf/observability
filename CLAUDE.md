@@ -25,10 +25,13 @@ docker compose up -d                 # Postgres, OTel Collector, Prometheus, Ale
 
 There is no linter/formatter configured.
 
-Toolchain is JDK 27, but `options.release = 21` (set once in the root `build.gradle`) — compiled bytecode targets Java
-21
-because Spring Boot 3.4.2's Spring Framework doesn't support newer class files. Don't use Java language/API features
-newer than 21.
+Toolchain is JDK 27 and `options.release = 27` (set once in the root `build.gradle`). Stack: Spring Boot 4.2 (Spring
+Framework 7.1, Jackson 3 — `tools.jackson.*`, annotations stay `com.fasterxml.jackson.annotation`), Spring Cloud
+2026.0 (Gateway 5.1, routes under `spring.cloud.gateway.server.webflux.*`), Spring AI 2.1 BOM imported (add
+`org.springframework.ai:*` starters without versions). Boot 4 is modular: Flyway needs `spring-boot-starter-flyway`
+(plain `flyway-core` is not auto-configured), AOP is `spring-boot-starter-aspectj`, MockMvc tests need
+`spring-boot-starter-webmvc-test`, Resilience4j is `resilience4j-spring-boot4` (version pinned; not in its BOM).
+Lombok is pinned in the root `build.gradle`; JDK 27 needs Lombok ≥ 1.18.48.
 
 ## Architecture
 
@@ -63,7 +66,19 @@ Modules (root `build.gradle` applies the shared Java/Lombok/test config; `servic
   `CircuitBreakerRegistry`.
   Validates tokens against `USER_SERVICE_JWKS_URI` (`jwk-set-uri`) plus `issuer-uri`/`audiences` as claim checks (no
   OIDC discovery). Deliberately has no Data REST dependency: it would auto-export repositories and bypass ownership.
-- `services/api-gateway` (:8080) — Spring Cloud Gateway (WebFlux, does NOT depend on `libs/common`). Static routes by
+  `POST /api/v1/chat` (`ChatController` → `assistant.OrderAssistant`): Spring AI `ChatClient` on Anthropic
+  (`app.assistant.model/max-tokens/effort`, key from `ANTHROPIC_API_KEY`). Tools are `OrderAssistantTools`, built per
+  request and bound to the token subject (read-only, same ownership rule). Don't set temperature/top-p/top-k or disabled
+  thinking: current Claude models reject them (400). Refusals (`FILTERED`) get a fixed reply; SDK errors → 503
+  `ASSISTANT_UNAVAILABLE`. Tests mock `OrderAssistant` / `ChatModel`; never call the real API. The gateway routes
+  `/api/v1/chat` to order-service.
+  Memory: `ConversationStore` on the Spring AI **Session API** (JDBC; `AI_SESSION*` tables from Flyway `V1.002`,
+  Spring AI's schema init is off; `ChatMemory`/`MessageChatMemoryAdvisor` are deprecated in 2.1). The session's
+  `principalName` is the customer id (foreign/expired → 404). Only plain user/assistant text is stored and replayed,
+  append-only: never replay thinking blocks, trim old turns or edit the system prompt/tools mid-conversation — Claude
+  binds thinking blocks to the exact prior conversation (possible 400). Long conversations hit `max-turns` (409)
+  instead of being trimmed. In that migration `timestamp` is unquoted so it matches the H2 dialect in tests.
+- `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
   path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.
 
@@ -85,7 +100,10 @@ rolled back when the payment exception is rethrown (so `FAILED` orders are never
   metrics have no `up` series.
 - **Schema**: each service owns its own database and Flyway migrations (`src/main/resources/db/migration`, naming
   `V1.001__...sql`) in `user_schema` / `order_schema` inside `user_db` / `order_db`. Databases and login roles are
-  created by `deploy/postgres/init-databases.sql`, which only runs when the Postgres volume is first created.
+  created by `deploy/postgres/init-databases.sql`, run by the one-shot `postgres-init` Compose service on every `up`
+  (idempotent: creates missing roles/databases, resets role passwords from `USER_DB_PASSWORD`/`ORDER_DB_PASSWORD`,
+  defaults = role names = the services' `DB_PASSWORD` defaults). It is not in `docker-entrypoint-initdb.d`, so it
+  also works on volumes created before it existed; keep it idempotent.
   Hibernate runs with `ddl-auto: validate`, so entity changes need a matching new migration.
 - **Tests**: each service's `src/test/resources/application.yaml` *shadows* (does not merge with) its main
   `application.yaml`, because they share a file name. It sets H2 in PostgreSQL mode and `ddl-auto: create-drop`,

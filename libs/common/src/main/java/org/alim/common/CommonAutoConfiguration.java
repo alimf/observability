@@ -23,7 +23,7 @@ import org.alim.common.security.ProblemDetailSecurityHandlers;
 import org.alim.common.web.GlobalExceptionHandler;
 import org.alim.common.web.RequestLoggingFilter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;

@@ -1,5 +1,5 @@
 plugins {
-    id 'org.springframework.boot' version '3.4.2' apply false
+    id 'org.springframework.boot' version '4.2.0' apply false
     id 'io.spring.dependency-management' version '1.1.7' apply false
 }
 
@@ -22,18 +22,16 @@ subprojects {
         }
     }
 
-    // Boot 3.4.2 manages ByteBuddy 1.15.x, which can't instrument Java 27 classes (breaks Mockito).
-    ext['byte-buddy.version'] = '1.18.16'
-
-    // Spring Boot 3.4.2's Spring Framework can't read newer class files.
+    // Spring Boot 4.2 / Spring Framework 7.1 support Java 17 through 27.
     tasks.withType(JavaCompile).configureEach {
-        options.release = 21
+        options.release = 27
     }
 
     dependencyManagement {
         imports {
             mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES
-            mavenBom 'org.springframework.cloud:spring-cloud-dependencies:2024.0.0'
+            mavenBom 'org.springframework.cloud:spring-cloud-dependencies:2026.0.0'
+            mavenBom 'org.springframework.ai:spring-ai-bom:2.1.0'
         }
     }
 

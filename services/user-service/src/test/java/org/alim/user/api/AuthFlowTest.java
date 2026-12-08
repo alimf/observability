@@ -4,14 +4,14 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.SignedJWT;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,7 +56,7 @@ class AuthFlowTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
-        return objectMapper.readTree(body).get("access_token").asText();
+        return objectMapper.readTree(body).get("access_token").asString();
     }
 
     @Test
@@ -115,7 +115,7 @@ class AuthFlowTest {
                 .andExpect(jsonPath("$.expires_in").value(3600))
                 .andReturn().getResponse().getContentAsString();
 
-        String token = objectMapper.readTree(body).get("access_token").asText();
+        String token = objectMapper.readTree(body).get("access_token").asString();
 
         mockMvc.perform(get("/api/v1/users/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isOk())
@@ -140,7 +140,7 @@ class AuthFlowTest {
                         .andReturn().getResponse().getContentAsString()).get("keys");
 
         assertThat(keys).hasSize(1);
-        assertThat(keys.get(0).get("kid").asText()).isEqualTo(jwt.getHeader().getKeyID());
+        assertThat(keys.get(0).get("kid").asString()).isEqualTo(jwt.getHeader().getKeyID());
         assertThat(keys.get(0).has("d")).as("private exponent must never be published").isFalse();
     }
 
