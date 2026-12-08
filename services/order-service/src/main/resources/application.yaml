@@ -46,6 +46,12 @@ spring:
       timeout: 60s
       max-retries: 2
 
+    # Conversation memory (Spring AI Session API, JDBC). Tables come from Flyway (V1.002), not from Spring AI.
+    session:
+      repository:
+        jdbc:
+          initialize-schema: never
+
 management:
   endpoints:
     web:
@@ -87,6 +93,9 @@ app:
     model: ${ASSISTANT_MODEL:claude-opus-5-5}
     max-tokens: 16000
     effort: ${ASSISTANT_EFFORT:low}
+    # A conversation is deleted this long after it starts, and holds at most max-turns user messages.
+    conversation-ttl: ${ASSISTANT_CONVERSATION_TTL:7d}
+    max-turns: 50
 
 logging:
   structured:

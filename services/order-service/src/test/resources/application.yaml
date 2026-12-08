@@ -27,3 +27,8 @@ spring:
     anthropic:
       # Never called in tests: ChatControllerTest mocks OrderAssistant.
       api-key: test-key
+    # Tables come from the Flyway migration (V1.002), exactly as in production.
+    session:
+      repository:
+        jdbc:
+          initialize-schema: never

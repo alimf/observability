@@ -66,12 +66,18 @@ Modules (root `build.gradle` applies the shared Java/Lombok/test config; `servic
   `CircuitBreakerRegistry`.
   Validates tokens against `USER_SERVICE_JWKS_URI` (`jwk-set-uri`) plus `issuer-uri`/`audiences` as claim checks (no
   OIDC discovery). Deliberately has no Data REST dependency: it would auto-export repositories and bypass ownership.
-  `POST /api/v1/chat` (`ChatController` → `assistant.OrderAssistant`): single-turn Spring AI `ChatClient` on Anthropic
+  `POST /api/v1/chat` (`ChatController` → `assistant.OrderAssistant`): Spring AI `ChatClient` on Anthropic
   (`app.assistant.model/max-tokens/effort`, key from `ANTHROPIC_API_KEY`). Tools are `OrderAssistantTools`, built per
   request and bound to the token subject (read-only, same ownership rule). Don't set temperature/top-p/top-k or disabled
   thinking: current Claude models reject them (400). Refusals (`FILTERED`) get a fixed reply; SDK errors → 503
   `ASSISTANT_UNAVAILABLE`. Tests mock `OrderAssistant` / `ChatModel`; never call the real API. The gateway routes
   `/api/v1/chat` to order-service.
+  Memory: `ConversationStore` on the Spring AI **Session API** (JDBC; `AI_SESSION*` tables from Flyway `V1.002`,
+  Spring AI's schema init is off; `ChatMemory`/`MessageChatMemoryAdvisor` are deprecated in 2.1). The session's
+  `principalName` is the customer id (foreign/expired → 404). Only plain user/assistant text is stored and replayed,
+  append-only: never replay thinking blocks, trim old turns or edit the system prompt/tools mid-conversation — Claude
+  binds thinking blocks to the exact prior conversation (possible 400). Long conversations hit `max-turns` (409)
+  instead of being trimmed. In that migration `timestamp` is unquoted so it matches the H2 dialect in tests.
 - `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
   path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.

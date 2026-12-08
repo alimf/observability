@@ -8,7 +8,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import org.alim.common.security.CurrentUser;
+import org.alim.order.assistant.AssistantReply;
 import org.alim.order.assistant.OrderAssistant;
+
+import java.util.UUID;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -16,7 +19,8 @@ import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 
 /**
- * AI assistant that answers questions about the caller's own orders.
+ * AI assistant that answers questions about the caller's own orders. Send the returned {@code conversationId}
+ * with the next message to continue the same conversation; leave it out to start a new one.
  */
 @RestController
 @RequestMapping("/api/v1/chat")
@@ -26,13 +30,15 @@ public class ChatController {
     private final OrderAssistant orderAssistant;
 
     @PostMapping
-    public ChatReply chat(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ChatRequest request) {
-        return new ChatReply(orderAssistant.chat(CurrentUser.id(jwt), request.message()));
+    public AssistantReply chat(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ChatRequest request) {
+
+        String conversationId = request.conversationId() == null ? null : request.conversationId().toString();
+        return orderAssistant.chat(CurrentUser.id(jwt), conversationId, request.message());
     }
 
-    public record ChatRequest(@NotBlank @Size(max = 4000) String message) {
-    }
-
-    public record ChatReply(String reply) {
+    /**
+     * @param conversationId optional; a UUID returned by an earlier reply
+     */
+    public record ChatRequest(@NotBlank @Size(max = 4000) String message, UUID conversationId) {
     }
 }

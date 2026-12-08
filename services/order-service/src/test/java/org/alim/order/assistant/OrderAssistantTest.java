@@ -14,6 +14,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.ai.anthropic.AnthropicChatOptions;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.MessageType;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatGenerationMetadata;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
@@ -31,7 +34,9 @@ import com.anthropic.models.messages.OutputConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,12 +51,17 @@ class OrderAssistantTest {
     @Mock
     private OrderService orderService;
 
+    @Mock
+    private ConversationStore conversations;
+
     private OrderAssistant assistant;
 
     @BeforeEach
     void setUp() {
         lenient().when(chatModel.getOptions()).thenReturn(AnthropicChatOptions.builder().build());
-        assistant = new OrderAssistant(ChatClient.builder(chatModel), orderService, "claude-opus-5-5", 16000, "low");
+        lenient().when(conversations.start(CUSTOMER)).thenReturn("conv-1");
+        assistant = new OrderAssistant(ChatClient.builder(chatModel), orderService, conversations,
+                "claude-opus-5-5", 16000, "low");
     }
 
     private void modelAnswers(String text, String stopReason) {
@@ -65,14 +75,38 @@ class OrderAssistantTest {
 
         modelAnswers("You have 2 orders.", "end_turn");
 
-        assertThat(assistant.chat(CUSTOMER, "How many orders do I have?")).isEqualTo("You have 2 orders.");
+        AssistantReply reply = assistant.chat(CUSTOMER, null, "How many orders do I have?");
+
+        assertThat(reply).isEqualTo(new AssistantReply("conv-1", "You have 2 orders."));
+        verify(conversations).append("conv-1", "How many orders do I have?", "You have 2 orders.");
     }
 
     @Test
+    void continuesConversationWithEarlierTurnsBeforeTheNewMessage() {
+
+        when(conversations.history(CUSTOMER, "conv-7")).thenReturn(List.of(
+                new UserMessage("What did I order?"), new AssistantMessage("One order of 42.50.")));
+        modelAnswers("It was paid.", "end_turn");
+
+        AssistantReply reply = assistant.chat(CUSTOMER, "conv-7", "Was it paid?");
+
+        ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(prompt.capture());
+        assertThat(prompt.getValue().getInstructions())
+                .filteredOn(message -> message.getMessageType() != MessageType.SYSTEM)
+                .extracting(Message::getText)
+                .containsExactly("What did I order?", "One order of 42.50.", "Was it paid?");
+        assertThat(reply).isEqualTo(new AssistantReply("conv-7", "It was paid."));
+        verify(conversations, never()).start(any());
+        verify(conversations).append("conv-7", "Was it paid?", "It was paid.");
+    }
+
+    @Test
+    @SuppressWarnings("removal") // Spring AI deprecates the sampling getters because Claude rejects them; we assert they stay unset.
     void sendsOnlySettingsCurrentClaudeModelsAccept() {
 
         modelAnswers("ok", "end_turn");
-        assistant.chat(CUSTOMER, "hi");
+        assistant.chat(CUSTOMER, null, "hi");
 
         ArgumentCaptor<Prompt> prompt = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel).call(prompt.capture());
@@ -96,7 +130,9 @@ class OrderAssistantTest {
 
         modelAnswers("", "refusal");
 
-        assertThat(assistant.chat(CUSTOMER, "something not allowed")).isEqualTo(OrderAssistant.REFUSAL_REPLY);
+        assertThat(assistant.chat(CUSTOMER, null, "something not allowed").reply())
+                .isEqualTo(OrderAssistant.REFUSAL_REPLY);
+        verify(conversations, never()).append(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -104,7 +140,9 @@ class OrderAssistantTest {
 
         modelAnswers("  ", "end_turn");
 
-        assertThatThrownBy(() -> assistant.chat(CUSTOMER, "hi")).isInstanceOf(AssistantUnavailableException.class);
+        assertThatThrownBy(() -> assistant.chat(CUSTOMER, null, "hi"))
+                .isInstanceOf(AssistantUnavailableException.class);
+        verify(conversations, never()).append(anyString(), anyString(), anyString());
     }
 
     @Test

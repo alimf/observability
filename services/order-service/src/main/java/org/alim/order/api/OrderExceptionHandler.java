@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import org.alim.common.web.ProblemDetails;
 import org.alim.order.assistant.AssistantUnavailableException;
+import org.alim.order.assistant.ConversationLimitException;
+import org.alim.order.assistant.ConversationNotFoundException;
 import org.alim.order.domain.OrderNotFoundException;
 import org.alim.order.domain.OrderStateException;
 import org.alim.order.service.PaymentException;
@@ -77,6 +79,22 @@ public class OrderExceptionHandler {
                         "PAYMENT_SERVICE_UNAVAILABLE",
                         "Payment service is temporarily unavailable, please retry shortly"
                 ));
+    }
+
+    @ExceptionHandler(ConversationNotFoundException.class)
+    public ResponseEntity<ProblemDetail> handleConversationNotFound(ConversationNotFoundException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(ProblemDetails.of(HttpStatus.NOT_FOUND, "CONVERSATION_NOT_FOUND", exception.getMessage()));
+    }
+
+    @ExceptionHandler(ConversationLimitException.class)
+    public ResponseEntity<ProblemDetail> handleConversationLimit(ConversationLimitException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(ProblemDetails.of(HttpStatus.CONFLICT, "CONVERSATION_LIMIT_REACHED", exception.getMessage()));
     }
 
     /**

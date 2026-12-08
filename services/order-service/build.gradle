@@ -14,6 +14,7 @@ dependencies {
 
     // Spring AI (version from the spring-ai-bom in the root build.gradle). Chat model: Anthropic Claude.
     implementation 'org.springframework.ai:spring-ai-starter-model-anthropic'
+    implementation 'org.springframework.ai:spring-ai-starter-model-session-jdbc'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.springframework.security:spring-security-test'
