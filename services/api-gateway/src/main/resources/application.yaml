@@ -10,20 +10,22 @@ spring:
 
   cloud:
     gateway:
-      httpclient:
-        connect-timeout: 2000
-        response-timeout: 10s
-      # Routing only. Authentication is enforced by each service (zero trust between services);
-      # the gateway forwards Authorization untouched.
-      routes:
-        - id: user-service
-          uri: ${USER_SERVICE_URL:http://localhost:8081}
-          predicates:
-            - Path=/api/v1/auth/**,/api/v1/users/**
-        - id: order-service
-          uri: ${ORDER_SERVICE_URL:http://localhost:8082}
-          predicates:
-            - Path=/api/v1/orders/**
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 10s
+          # Routing only. Authentication is enforced by each service (zero trust between services);
+          # the gateway forwards Authorization untouched.
+          routes:
+            - id: user-service
+              uri: ${USER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/auth/**,/api/v1/users/**
+            - id: order-service
+              uri: ${ORDER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/v1/orders/**
 
 management:
   endpoints:

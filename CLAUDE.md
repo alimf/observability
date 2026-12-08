@@ -25,10 +25,13 @@ docker compose up -d                 # Postgres, OTel Collector, Prometheus, Ale
 
 There is no linter/formatter configured.
 
-Toolchain is JDK 27, but `options.release = 21` (set once in the root `build.gradle`) — compiled bytecode targets Java
-21
-because Spring Boot 3.4.2's Spring Framework doesn't support newer class files. Don't use Java language/API features
-newer than 21.
+Toolchain is JDK 27 and `options.release = 27` (set once in the root `build.gradle`). Stack: Spring Boot 4.2 (Spring
+Framework 7.1, Jackson 3 — `tools.jackson.*`, annotations stay `com.fasterxml.jackson.annotation`), Spring Cloud
+2026.0 (Gateway 5.1, routes under `spring.cloud.gateway.server.webflux.*`), Spring AI 2.1 BOM imported (add
+`org.springframework.ai:*` starters without versions). Boot 4 is modular: Flyway needs `spring-boot-starter-flyway`
+(plain `flyway-core` is not auto-configured), AOP is `spring-boot-starter-aspectj`, MockMvc tests need
+`spring-boot-starter-webmvc-test`, Resilience4j is `resilience4j-spring-boot4` (version pinned; not in its BOM).
+Lombok is pinned in the root `build.gradle`; JDK 27 needs Lombok ≥ 1.18.48.
 
 ## Architecture
 
@@ -63,7 +66,7 @@ Modules (root `build.gradle` applies the shared Java/Lombok/test config; `servic
   `CircuitBreakerRegistry`.
   Validates tokens against `USER_SERVICE_JWKS_URI` (`jwk-set-uri`) plus `issuer-uri`/`audiences` as claim checks (no
   OIDC discovery). Deliberately has no Data REST dependency: it would auto-export repositories and bypass ownership.
-- `services/api-gateway` (:8080) — Spring Cloud Gateway (WebFlux, does NOT depend on `libs/common`). Static routes by
+- `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
   path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.
 

@@ -1,6 +1,6 @@
 // Reactive edge service. Deliberately does not depend on :libs:common (servlet stack).
 dependencies {
-    implementation 'org.springframework.cloud:spring-cloud-starter-gateway'
+    implementation 'org.springframework.cloud:spring-cloud-starter-gateway-server-webflux'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
 
     // Telemetry: no exporter/registry dependencies. The OpenTelemetry Java agent (see root build.gradle)

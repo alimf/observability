@@ -1,9 +1,83 @@
-# Observability
+# Observability Sample
 
-A small microservice system (API gateway, user service, order service) built to exercise a local observability stack:
-vendor-neutral OpenTelemetry telemetry (traces, metrics and logs over OTLP through an OpenTelemetry Collector to
-Tempo, Prometheus and Loki), Grafana dashboards, and Alertmanager alerts. Payment is simulated so failures, retries, and
-circuit-breaker trips actually happen.
+![Java](https://img.shields.io/badge/Java-27-orange)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F)
+![Spring Cloud](https://img.shields.io/badge/Spring%20Cloud-2026.0.0-6DB33F)
+![Spring AI](https://img.shields.io/badge/Spring%20AI-2.1.0-6DB33F)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7)
+
+A small microservice system (**API gateway**, **user service**, **order service**) built to exercise a complete local
+observability stack: **traces, metrics and logs** via OpenTelemetry → Tempo, Prometheus, Loki → Grafana and Alertmanager.
+
+Payment is simulated (10% declines, 20–150 ms latency), so failures, retries and circuit-breaker trips really happen
+and show up in the dashboards.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Tech stack](#tech-stack)
+- [API](#api)
+- [Observability](#observability)
+- [Configuration](#configuration)
+- [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
+- [Roadmap](#roadmap)
+
+---
+
+## Quick start
+
+**Prerequisites:** Docker (with Compose) and JDK 27.
+
+**1. Start the infrastructure** (Postgres + observability stack):
+
+```bash
+docker compose up -d
+```
+
+**2. Start the services**, each in its own terminal:
+
+```bash
+./gradlew :services:user-service:bootRun    # http://localhost:8081
+./gradlew :services:order-service:bootRun   # http://localhost:8082
+./gradlew :services:api-gateway:bootRun     # http://localhost:8080  ← call this one
+```
+
+**3. Try it out:**
+
+```bash
+# Register
+curl -s -X POST localhost:8080/api/v1/users -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct-horse-battery","displayName":"Ada"}'
+
+# Log in and keep the token
+TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"ada@example.com","password":"correct-horse-battery"}' | jq -r .access_token)
+
+# Create an order
+curl -i -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"amount": 42.00}'
+```
+
+**4. Open Grafana** at <http://localhost:3000> and look at the orders dashboard, traces and logs.
+
+### Local URLs
+
+| Tool            | URL                                                                     |
+|-----------------|-------------------------------------------------------------------------|
+| API gateway     | <http://localhost:8080>                                                 |
+| Grafana         | <http://localhost:3000> (anonymous viewer)                              |
+| Prometheus      | <http://localhost:9090>                                                 |
+| Alertmanager    | <http://localhost:9093>                                                 |
+| Tempo query API | <http://localhost:3200>                                                 |
+| OTel Collector  | OTLP `:4318` (HTTP), `:4317` (gRPC) · health <http://localhost:13133>   |
+
+> [!NOTE]
+> Without configured keys, the user service generates **temporary JWT keys** at startup, so tokens stop working after
+> it restarts. Set `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` for stable keys (see [Configuration](#configuration)).
+
+---
 
 ## Architecture
 
@@ -23,143 +97,151 @@ circuit-breaker trips actually happen.
                                         └───────────► verified locally by order-service
 ```
 
-| Module                   | Purpose                                                                                                                                                                 |
-|--------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `services/api-gateway`   | Spring Cloud Gateway (reactive). Single entry point; routes by path.                                                                                                    |
-| `services/user-service`  | Registration, login, user profile. The only service that issues tokens.                                                                                                 |
-| `services/order-service` | Orders and the simulated payment client. Trusts tokens, never calls the user service.                                                                                   |
-| `libs/common`            | Servlet-service platform code, wired by auto-configuration: request logging filter, RFC 9457 error handling, stateless JWT resource-server security. No business logic. |
+| Module                   | What it does                                                                           |
+|--------------------------|----------------------------------------------------------------------------------------|
+| `services/api-gateway`   | Single entry point. Routes requests by path (Spring Cloud Gateway, reactive).          |
+| `services/user-service`  | Registration, login, profile. The **only** service that issues tokens.                 |
+| `services/order-service` | Orders and the simulated payment client. Verifies tokens itself.                       |
+| `libs/common`            | Shared plumbing for servlet services: request logging, error format, JWT security.     |
 
-Design decisions:
+### Key design decisions
 
-- **Database per service.** `user_db` and `order_db`, each with its own login role
-  (`deploy/postgres/init-databases.sql`).
-  No service reads another's tables.
-- **Stateless auth with asymmetric JWTs.** `POST /api/v1/auth/login` returns an RS256 access token. Other services
-  verify
-  signature, issuer, audience, and expiry against the user service's JWKS (cached, fetched lazily), so there is no
-  per-request call between services and the user service can be down without breaking order reads/writes for users
-  who already hold a token.
-- **The acting user always comes from the token subject**, never from a request body. Orders are scoped to their owner;
-  another user's order is reported as `404`, not `403`, so IDs can't be probed.
-- **Zero trust behind the gateway.** Every service enforces authentication itself; the gateway only routes.
-- **Errors are RFC 9457 `application/problem+json`** with extension members `code` (stable, machine-readable) and
-  `timestamp`; validation errors add an `errors` list of `{field, message}`.
+| Decision                         | Why                                                                                              |
+|----------------------------------|--------------------------------------------------------------------------------------------------|
+| **Database per service**         | `user_db` and `order_db` with separate login roles. No service reads another's tables.           |
+| **Stateless RS256 JWTs**         | Services verify tokens via cached public keys (JWKS), so no per-request call to the user service. |
+| **User comes from the token**    | Never from the request body. Someone else's order returns `404`, so IDs can't be probed.         |
+| **Zero trust behind the gateway**| The gateway only routes; every service enforces authentication itself.                           |
+| **Standard error format**        | RFC 9457 `application/problem+json` with `code`, `timestamp`, and `errors` for validation.       |
 
-## Technology
+---
 
-- Java 27 Gradle toolchain; compilation targets Java 21 bytecode (`options.release = 21`) for compatibility with the
-  Spring Framework version managed by Spring Boot 3.4.2.
-- Spring Boot 3.4.2, Spring Cloud 2024.0.0 (gateway), Spring Security OAuth2 resource server, Spring Data JPA, Flyway.
-- PostgreSQL 16, OpenTelemetry (API + Java agent + Collector), Resilience4j.
+## Tech stack
 
-## Run locally
+| Area           | Technology                                                                |
+|----------------|---------------------------------------------------------------------------|
+| Language       | Java 27                                                                   |
+| Framework      | Spring Boot 4.2.0, Spring Cloud 2026.0.0 (Gateway), Spring AI 2.1.0 (BOM) |
+| Security       | Spring Security OAuth2 resource server (JWT)                              |
+| Data           | PostgreSQL 16, Spring Data JPA, Flyway                                    |
+| Resilience     | Resilience4j (retry + circuit breaker)                                    |
+| Telemetry      | OpenTelemetry API, Java agent, Collector                                  |
+| Backends       | Tempo (traces), Prometheus (metrics), Loki (logs), Grafana, Alertmanager  |
+| Build          | Gradle (wrapper included), Lombok                                         |
 
-Prerequisites: Docker Compose and a JDK 27 installation available to Gradle.
-
-```bash
-docker compose up -d                      # Postgres + observability stack
-./gradlew :services:user-service:bootRun  # :8081
-./gradlew :services:order-service:bootRun # :8082   (separate terminals)
-./gradlew :services:api-gateway:bootRun   # :8080
-```
-
-> **Upgrading from the single-app layout?** Postgres only runs its init script when the volume is created. Run
-> `docker compose down -v` once so `user_db` and `order_db` get created (this deletes old local data).
-
-With no JWT keys configured, the user service generates an ephemeral RSA key pair at startup (logged as a warning), so
-tokens stop working after it restarts. For stable keys, set `JWT_PRIVATE_KEY` (PKCS#8 PEM) and `JWT_PUBLIC_KEY`
-(X.509 PEM).
-
-| Service         | URL                                                                           |
-|-----------------|-------------------------------------------------------------------------------|
-| Grafana         | <http://localhost:3000>                                                       |
-| Prometheus      | <http://localhost:9090>                                                       |
-| Alertmanager    | <http://localhost:9093>                                                       |
-| Tempo query API | <http://localhost:3200>                                                       |
-| OTel Collector  | OTLP `localhost:4318` (HTTP), `:4317` (gRPC); health <http://localhost:13133> |
+---
 
 ## API
 
-All client calls go through the gateway on `:8080`. Base path `/api/v1`.
+All calls go through the gateway: `http://localhost:8080/api/v1`
 
-| Method  | Path           | Auth   | Description                                                                           |
-|---------|----------------|--------|---------------------------------------------------------------------------------------|
-| `POST`  | `/users`       | public | Register. `201` + `Location`; `409` if the email is taken.                            |
-| `POST`  | `/auth/login`  | public | Exchange email and password for a bearer token.                                       |
-| `GET`   | `/users/me`    | bearer | The caller's profile.                                                                 |
-| `POST`  | `/orders`      | bearer | Create an order for the caller. `201` + `Location`.                                   |
-| `GET`   | `/orders`      | bearer | The caller's orders, newest first. `?page=0&size=20` (max 100).                       |
-| `GET`   | `/orders/{id}` | bearer | One of the caller's orders.                                                           |
-| `PATCH` | `/orders/{id}` | bearer | Update an order. Currently `{"status": "CANCELLED"}`; `409` if it can't be cancelled. |
+| Method  | Path           | Auth   | Description                                                   |
+|---------|----------------|--------|---------------------------------------------------------------|
+| `POST`  | `/users`       | public | Register. `201` + `Location`; `409` if the email is taken.    |
+| `POST`  | `/auth/login`  | public | Exchange email + password for a bearer token.                 |
+| `GET`   | `/users/me`    | bearer | The caller's profile.                                         |
+| `POST`  | `/orders`      | bearer | Create an order. `201` + `Location`.                          |
+| `GET`   | `/orders`      | bearer | Caller's orders, newest first. `?page=0&size=20` (max 100).   |
+| `GET`   | `/orders/{id}` | bearer | One of the caller's orders.                                   |
+| `PATCH` | `/orders/{id}` | bearer | `{"status": "CANCELLED"}`; `409` if it can't be cancelled.    |
 
-```bash
-# register, log in, create an order
-curl -s -X POST localhost:8080/api/v1/users -H 'Content-Type: application/json' \
-  -d '{"email":"ada@example.com","password":"correct-horse-battery","displayName":"Ada"}'
+**Status codes**
 
-TOKEN=$(curl -s -X POST localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"ada@example.com","password":"correct-horse-battery"}' | jq -r .access_token)
+| Code  | Meaning                                       |
+|-------|-----------------------------------------------|
+| `400` | Validation error                              |
+| `401` | Missing or invalid token                      |
+| `404` | Unknown order, or an order you don't own      |
+| `409` | Conflict (email taken, can't cancel)          |
+| `502` | Payment declined                              |
+| `503` | Payment circuit breaker is open               |
 
-curl -i -X POST localhost:8080/api/v1/orders -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"amount": 42.00}'
-
-curl -X PATCH localhost:8080/api/v1/orders/ORDER_ID -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"status": "CANCELLED"}'
-```
-
-Status codes: validation `400`, missing/invalid token `401` (with `WWW-Authenticate`), unknown or foreign order `404`,
-conflicts `409`, payment failure `502`, open payment circuit breaker `503`. The payment client simulates a 10%
-per-attempt decline rate and 20–150 ms latency; Resilience4j retries up to three attempts and opens the circuit
-breaker at its failure threshold.
+---
 
 ## Observability
 
-Services are instrumented with the vendor-neutral OpenTelemetry API; `bootRun` attaches the OpenTelemetry Java agent
-(`deploy/otel/agent.properties`), which exports **traces, metrics and logs over OTLP** to the OpenTelemetry Collector
-(`deploy/otel/collector.yaml`). The collector is the only component that knows the backends: traces go to Tempo,
-metrics to Prometheus (OTLP receiver), logs to Loki (OTLP endpoint). Changing backend means editing the collector's
-exporters, not the apps. Each service also exposes `/actuator/health`, and writes ECS JSON logs to the console. A
-request
-carries one `X-Request-Id` and one W3C trace across gateway and services; `trace_id` is a field on every log line in
-Loki.
+```
+services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──► Tempo       (traces)
+                                                       ├──► Prometheus  (metrics) ──► Alertmanager
+                                                       └──► Loki        (logs)
+                                                                 └──── all visible in Grafana
+```
 
-- Metrics are pushed, not scraped. Prometheus `job` is the service name: `api-gateway`, `user-service`, `order-service`.
-  HTTP metrics follow OTel semantic conventions (`http_server_request_duration_seconds_*`).
-- Custom metrics (OTel metrics API): order service `orders.created`, `orders.creation.failures`,
-  `orders.payment.success`, `orders.creation.duration`, `resilience4j.circuitbreaker.state`; user service
-  `users.registered`, `users.logins{outcome}`.
-- Alerts: `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`,
-  `PaymentCircuitBreakerOpen`. Alertmanager's receiver is intentionally empty; configure one in
-  `deploy/alertmanager/alertmanager.yml`.
+- **Apps only use the OpenTelemetry API.** The Java agent (attached by `bootRun`) exports everything over OTLP.
+- **Only the Collector knows the backends** (`deploy/otel/collector.yaml`). To switch a backend, edit its exporters.
+- **One request = one trace + one `X-Request-Id`** across gateway and services. Every log line in Loki has a `trace_id`.
+- **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`).
 
-`/actuator/**` is unauthenticated. Do not expose these ports to an untrusted network;
-in a real deployment, move management endpoints to a separate internal port.
+| Type           | Names                                                                                                                          |
+|----------------|--------------------------------------------------------------------------------------------------------------------------------|
+| Custom metrics | `orders.created`, `orders.creation.failures`, `orders.payment.success`, `orders.creation.duration`, `resilience4j.circuitbreaker.state`, `users.registered`, `users.logins{outcome}` |
+| HTTP metrics   | OTel semantic conventions, e.g. `http_server_request_duration_seconds_*`                                                       |
+| Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`      |
+
+> [!TIP]
+> Alertmanager has no receiver configured. Add one in `deploy/alertmanager/alertmanager.yml` to get notifications.
+
+> [!WARNING]
+> `/actuator/**` is unauthenticated. Don't expose these ports to an untrusted network.
+
+---
 
 ## Configuration
 
-Each service has its own `src/main/resources/application.yaml`. Useful overrides:
+Each service reads `src/main/resources/application.yaml`. Override with environment variables:
 
-| Variable                                                      | Service     | Default                                                    |
-|---------------------------------------------------------------|-------------|------------------------------------------------------------|
-| `DB_USERNAME` / `DB_PASSWORD`                                 | user, order | `user_service` / `order_service` (same as name)            |
-| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`                          | user        | empty → ephemeral dev keys                                 |
-| `JWT_ISSUER` / `JWT_AUDIENCE`                                 | user, order | `http://localhost:8081` / `observability-api` (must match) |
-| `USER_SERVICE_JWKS_URI`                                       | order       | `http://localhost:8081/.well-known/jwks.json`              |
-| `USER_SERVICE_URL` / `ORDER_SERVICE_URL`                      | gateway     | `http://localhost:8081` / `:8082`                          |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER` / `_ARG` | all         | `http://localhost:4318`, always-on (any standard `OTEL_*`) |
+| Variable                                       | Used by     | Default                                              |
+|------------------------------------------------|-------------|------------------------------------------------------|
+| `DB_USERNAME` / `DB_PASSWORD`                  | user, order | `user_service` / `order_service`                     |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`           | user        | empty → temporary dev keys                           |
+| `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order | `http://localhost:8081` / `observability-api`        |
+| `USER_SERVICE_JWKS_URI`                        | order       | `http://localhost:8081/.well-known/jwks.json`        |
+| `USER_SERVICE_URL` / `ORDER_SERVICE_URL`       | gateway     | `http://localhost:8081` / `http://localhost:8082`    |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
-## Tests
+---
+
+## Testing
 
 ```bash
-./gradlew test
+./gradlew test       # run all tests
+./gradlew build      # compile + test everything
 ```
 
-Tests use in-memory H2 in PostgreSQL mode and need no Compose services. A test `application.yaml` replaces the main one
-entirely, so settings a test needs must be repeated there.
+Tests use an in-memory H2 database, so **no Docker is needed**.
 
-## Not included (typical next steps)
+> [!NOTE]
+> A test `application.yaml` fully **replaces** the main one, so any setting a test needs must be repeated there.
 
-Refresh tokens and logout/revocation, login rate limiting or lockout, service discovery (routes are static URLs),
-per-service container images and Compose entries, an `Idempotency-Key` for order creation, and event-driven integration
-(outbox + broker) if services ever need to react to each other's changes.
+---
+
+## Troubleshooting
+
+**Clean build** — the first thing to try when the build fails for no obvious reason:
+
+```bash
+./gradlew --stop                               # stop Gradle daemons (may hold an old JDK/classpath)
+./gradlew clean build --refresh-dependencies   # rebuild from scratch, re-download dependencies
+```
+
+| Problem                                                    | Fix                                                                  |
+|------------------------------------------------------------|----------------------------------------------------------------------|
+| `Unsupported class file major version 71`                  | Stale Gradle daemon. Run `./gradlew --stop`, then build again.       |
+| Build fails, error unclear                                 | Re-run with `--stacktrace` (or `--info` for full logs).              |
+| Not sure which task to run                                 | `./gradlew tasks` or `./gradlew help --task <task>`                  |
+| Database `user_db` / `order_db` missing                    | `docker compose down -v`, then `up -d` (⚠️ deletes local data).      |
+| Tokens rejected after restarting user service              | Temporary keys changed. Log in again, or set `JWT_*_KEY` variables.  |
+| Is Loki / the Collector up?                                | `curl localhost:3100/ready` · `curl localhost:13133`                 |
+
+---
+
+## Roadmap
+
+Not included yet — typical next steps:
+
+- [ ] Refresh tokens, logout / revocation
+- [ ] Login rate limiting or lockout
+- [ ] Service discovery (routes are static URLs today)
+- [ ] Container images and Compose entries for the services
+- [ ] `Idempotency-Key` for order creation
+- [ ] Event-driven integration (outbox + broker)
