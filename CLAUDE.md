@@ -33,58 +33,40 @@ Framework 7.1, Jackson 3 — `tools.jackson.*`, annotations stay `com.fasterxml.
 `spring-boot-starter-webmvc-test`, Resilience4j is `resilience4j-spring-boot4` (version pinned; not in its BOM).
 Lombok is pinned in the root `build.gradle`; JDK 27 needs Lombok ≥ 1.18.48.
 
+## Conventions for adding or refactoring code
+
+The conventions are layered, from general to specific. When two layers disagree, the more specific one wins:
+
+1. **Project-wide rules** in `.claude/rules/`: `change-workflow.md` always applies (scope, contracts, definition of
+   done). The others load when you touch matching files: `java-code-style.md` (layering, naming, Lombok, logging),
+   `api-design.md` (REST, ProblemDetail codes, ownership), `persistence.md` (Flyway, entities, transactions),
+   `observability.md` (OTel API, meter naming, alert/dashboard sync), `testing.md`.
+2. **Module rules** in `services/<name>/CLAUDE.md` and `libs/common/CLAUDE.md`: that module's invariants and design
+   decisions.
+3. **Existing code** in the same module. Copy the nearest example before inventing a pattern.
+
+When you change a convention or an invariant, update the file that states it in the same change.
+
 ## Architecture
 
 Modules (root `build.gradle` applies the shared Java/Lombok/test config; `services/*` get the Boot plugin, `libs/*` are
 `java-library`). Package roots: `org.alim.common`, `org.alim.user`, `org.alim.order`, `org.alim.gateway`.
 
-- `libs/common` — auto-configured (`META-INF/spring/...AutoConfiguration.imports` → `CommonAutoConfiguration`) for every
-  servlet service: `RequestLoggingFilter` (sets `requestId` in MDC from/to `X-Request-Id`, one ECS log line per request,
-  skips `/actuator/**`), an `OpenTelemetry` bean (`GlobalOpenTelemetry`, the agent's SDK at runtime, no-op in tests),
-  `GlobalExceptionHandler` (lowest-precedence advice; RFC 9457 `ProblemDetail` with `code` and
-  `timestamp`, validation adds `errors`), and a default stateless JWT resource-server `SecurityFilterChain`
-  (`/actuator/**` open; extra open paths via `app.security.public-paths`, entries are `"<pattern>"` or
-  `"<METHOD> <pattern>"`; authorities from the `roles` claim). Defining your own `SecurityFilterChain` opts out.
-  Service-specific advices must be `@Order(0)` so they beat the common catch-all `Exception` handler, and must not
-  extend `ResponseEntityExceptionHandler` (the common one does). `CurrentUser.id(jwt)` is how services get the acting
-  user (token `sub`, a UUID).
-- `services/user-service` (:8081) — `User` entity (`users` table, bcrypt via delegating encoder), `POST /api/v1/users`
-  (register), `POST /api/v1/auth/login` (RS256 token, OAuth-style `access_token/token_type/expires_in` body),
-  `GET /api/v1/users/me`, `GET /.well-known/jwks.json`. `JwtConfig` loads `app.jwt.private-key/public-key` PEMs or
-  generates an ephemeral pair (dev only); it also defines the `JwtDecoder` for its own `/me`. Login runs a dummy bcrypt
-  check for unknown emails (timing) and returns the same `INVALID_CREDENTIALS` either way. Metrics (OTel API):
-  `users.registered`,
-  `users.logins{outcome}`.
-- `services/order-service` (:8082) — `OrderController` (`/api/v1/orders`: POST create, GET list (paged, newest first),
-  GET by id, PATCH `{status: CANCELLED}`). The customer is always the token subject (`CreateOrderRequest` has no
-  customer field); lookups use `findByIdAndCustomerId`, so foreign orders are `404`. `OrderService.create` saves the
-  order as `CREATED` → `PaymentClient.authorize` → `PAID`/`FAILED`, recording metrics and timing around the payment
-  call. `SimulatedPaymentClient` is `@Retry` + `@CircuitBreaker` named `paymentClient`
-  (`resilience4j.*.instances.paymentClient`) and `@WithSpan` (one `payment authorize` span per retry attempt).
-  `OrderMetrics` (OTel metrics API): `orders.created`, `orders.creation.failures`, `orders.payment.success`,
-  `orders.creation.duration` (s histogram) and a `resilience4j.circuitbreaker.state{name,state}` gauge read from the
-  `CircuitBreakerRegistry`.
-  Validates tokens against `USER_SERVICE_JWKS_URI` (`jwk-set-uri`) plus `issuer-uri`/`audiences` as claim checks (no
-  OIDC discovery). Deliberately has no Data REST dependency: it would auto-export repositories and bypass ownership.
-  `POST /api/v1/chat` (`ChatController` → `assistant.OrderAssistant`): Spring AI `ChatClient` on Anthropic
-  (`app.assistant.model/max-tokens/effort`, key from `ANTHROPIC_API_KEY`). Tools are `OrderAssistantTools`, built per
-  request and bound to the token subject (read-only, same ownership rule). Don't set temperature/top-p/top-k or disabled
-  thinking: current Claude models reject them (400). Refusals (`FILTERED`) get a fixed reply; SDK errors → 503
-  `ASSISTANT_UNAVAILABLE`. Tests mock `OrderAssistant` / `ChatModel`; never call the real API. The gateway routes
-  `/api/v1/chat` to order-service.
-  Memory: `ConversationStore` on the Spring AI **Session API** (JDBC; `AI_SESSION*` tables from Flyway `V1.002`,
-  Spring AI's schema init is off; `ChatMemory`/`MessageChatMemoryAdvisor` are deprecated in 2.1). The session's
-  `principalName` is the customer id (foreign/expired → 404). Only plain user/assistant text is stored and replayed,
-  append-only: never replay thinking blocks, trim old turns or edit the system prompt/tools mid-conversation — Claude
-  binds thinking blocks to the exact prior conversation (possible 400). Long conversations hit `max-turns` (409)
-  instead of being trimmed. In that migration `timestamp` is unquoted so it matches the H2 dialect in tests.
+Each module has its own `CLAUDE.md` with its invariants, which loads when you work in that module. Read it before
+changing the module. Summary:
+
+- `libs/common` — auto-configured platform code for every servlet service: request logging (`X-Request-Id` → MDC),
+  the `OpenTelemetry` bean, `GlobalExceptionHandler` (RFC 9457 `ProblemDetail` with `code`/`timestamp`), the default
+  JWT resource-server `SecurityFilterChain` (`app.security.public-paths`, `roles` claim → `ROLE_*`) and
+  `CurrentUser.id(jwt)`. Service advices are `@Order(0)` and don't extend `ResponseEntityExceptionHandler`.
+- `services/user-service` (:8081) — registration, login (RS256 token), `/api/v1/users/me`, `/.well-known/jwks.json`.
+  Identity provider for the system.
+- `services/order-service` (:8082) — orders (`/api/v1/orders`, owner-scoped), simulated payment behind
+  Retry/CircuitBreaker `paymentClient`, and the Spring AI order assistant (`POST /api/v1/chat`) with Session-API
+  conversation memory.
 - `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
   path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.
-
-Note: `OrderService`'s package-private `@Transactional` helpers (`createPendingOrder`, `markPaid`, `markFailed`) are
-self-invoked, so their annotations have no proxy effect — everything runs in `create()`'s single transaction, which is
-rolled back when the payment exception is rethrown (so `FAILED` orders are never actually persisted).
 
 ### Cross-cutting coupling to keep in sync
 

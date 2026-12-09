@@ -1,0 +1,40 @@
+---
+paths:
+  - "**/observability/**"
+  - "**/*Metrics.java"
+  - "**/*Client.java"
+  - "deploy/**"
+  - "docker-compose.yml"
+---
+
+# Observability conventions
+
+Telemetry is part of every feature, not an afterthought.
+
+## In code
+
+- Use only the OpenTelemetry **API** (`io.opentelemetry.api.*`, `@WithSpan`). Never add Micrometer registries,
+  tracing bridges, SDK or exporter dependencies: the Java agent is the SDK. Code must work when the API is a no-op
+  (tests, `java -jar`).
+- Don't hand-instrument what the agent already covers (HTTP server/client, JDBC, Hikari, JVM, Logback).
+  Add spans (`@WithSpan` or the `Tracer`) for meaningful business steps and outbound calls the agent can't see.
+- Metrics live in one `<Service>Metrics` component per service, in `observability`, with a meter named after the
+  service package (`org.alim.order`). Business code calls intent methods (`metrics.orderPaymentSuccess()`), never
+  meters directly.
+- Meter names: dot-separated, lowercase, `<domain>.<noun>[.<qualifier>]` (`orders.creation.failures`). Durations
+  are histograms in seconds (`setUnit("s")`) with explicit buckets. Use attributes for dimensions (`outcome`,
+  `state`) and keep their values low-cardinality: never ids, emails or free text.
+- Document the Prometheus form of each meter in the Metrics class Javadoc. Translation: dots → `_`, counters gain
+  `_total`, unit `s` → `_seconds`.
+- Logs are ECS JSON. Log events and decisions at the right level (WARN for handled upstream failures, ERROR only for
+  things a human must act on) and never log secrets or personal data. Correlation fields come from MDC/agent.
+
+## Keep in sync
+
+- A new or renamed meter, attribute, Resilience4j instance or service name → update `deploy/prometheus/alerts.yml`
+  and `deploy/grafana/dashboards/*.json` in the same change, and grep `deploy/` for the old name.
+- A new alert needs `severity` and `summary`/`description` annotations, and a `for:` long enough to avoid flapping.
+  Use `absent_over_time(target_info{job=...})` for liveness (pushed metrics have no `up`).
+- Backends are known only to `deploy/otel/collector.yaml`. Services export OTLP to the collector, never directly
+  to Tempo, Loki or Prometheus.
+- Loki: `trace_id`, `span_id` and `requestId` are structured metadata. Never promote them to labels (cardinality).
