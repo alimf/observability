@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/scripts/prompts.py\" record",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

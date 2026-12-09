@@ -57,6 +57,21 @@ The conventions are layered, from general to specific. When two layers disagree,
 When you change a convention or an invariant, update the file that states it in the same change. Edit `AGENTS.md`
 files, never the `CLAUDE.md` stubs that import them.
 
+## Prompt log (`prompts/`)
+
+Every prompt the user submits to an AI agent in this project is recorded in `prompts/`, one Markdown file per session
+(`<YYYY-MM-DD>-<session>.md`) and an index in `prompts/README.md`. `scripts/prompts.py` is the only writer:
+
+- **Claude Code:** automatic. A `UserPromptSubmit` hook in `.claude/settings.json` runs
+  `scripts/prompts.py record` on every prompt. Don't append prompts yourself; that would duplicate them.
+- **Other agents:** at the start of each turn, record the user's prompt exactly as written (not a summary), with one
+  session name per conversation:
+  `python3 scripts/prompts.py add <agent>-<YYYY-MM-DD> <<'EOF'` … prompt … `EOF`.
+- Never edit, reorder or delete existing entries by hand. To regenerate Claude Code sessions from its local log,
+  run `python3 scripts/prompts.py rebuild` (other sessions' files are kept).
+- The script redacts obvious secrets (API keys, tokens, private keys), but it is a safety net: never paste secrets
+  into prompts. Commit `prompts/` changes together with the work they produced.
+
 ## Architecture
 
 Modules (root `build.gradle` applies the shared Java/Lombok/test config; `services/*` get the Boot plugin, `libs/*` are
