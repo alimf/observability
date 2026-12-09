@@ -1,10 +1,10 @@
 # Change workflow (always applies)
 
-How to add or refactor code in this repo. Topic rules in this folder and each module's `CLAUDE.md` add detail.
+How to add or refactor code in this repo. Topic rules in this folder and each module's `AGENTS.md` add detail.
 
 ## Before changing code
 
-- Read the module's `CLAUDE.md` (`services/<name>/CLAUDE.md`, `libs/common/CLAUDE.md`) and one existing example of
+- Read the module's `AGENTS.md` (`services/<name>/AGENTS.md`, `libs/common/AGENTS.md`) and one existing example of
   the thing you are adding (controller, entity, migration, test). Copy its shape; don't invent a new pattern.
 - Find the blast radius: grep for the class, metric name, error `code`, config key or route you touch, across
   `services/`, `libs/`, `deploy/`, `http/` and `README.md`.
@@ -41,7 +41,7 @@ Changing one of these is a breaking change. Update its consumers in the same cha
 1. `./gradlew build` passes (or at least `./gradlew :<module>:test` for a one-module change). Say so if you could
    not run it, and don't call the work done.
 2. New behaviour has a test, and a bug fix has a test that failed before the fix.
-3. Docs follow the code: the module `CLAUDE.md` when an invariant or design decision changes, root `CLAUDE.md` when a
+3. Docs follow the code: the module `AGENTS.md` when an invariant or design decision changes, root `AGENTS.md` when a
    cross-cutting contract changes, README when an endpoint, env var or command changes, `http/*.http` when an
    endpoint changes.
 4. No secrets, keys or tokens in code, config defaults, tests or logs.

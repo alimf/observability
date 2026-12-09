@@ -25,7 +25,7 @@ paths:
   older instance keeps working.
 - Transactions: the service class is `@Transactional(readOnly = true)` and write methods are `@Transactional`.
   `@Transactional` on a method called from the same class has no effect (no proxy). Don't rely on it (see the
-  transaction caveat in `services/order-service/CLAUDE.md`).
+  transaction caveat in `services/order-service/AGENTS.md`).
 - Repositories are Spring Data interfaces in the `service` package. Prefer derived queries; use `@Query` only when
   needed. Never expose repositories over REST (no Spring Data REST).
 - `deploy/postgres/init-databases.sql` must stay idempotent.
