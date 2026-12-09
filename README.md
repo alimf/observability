@@ -41,6 +41,7 @@ docker compose up -d
 ```bash
 ./gradlew :services:user-service:bootRun    # http://localhost:8081
 ./gradlew :services:order-service:bootRun   # http://localhost:8082
+./gradlew :services:product-service:bootRun # http://localhost:8083 (skeleton: health only, optional)
 ./gradlew :services:api-gateway:bootRun     # http://localhost:8080  ← call this one
 ```
 
@@ -118,6 +119,7 @@ curl -s -X POST localhost:8080/api/v1/chat -H "Authorization: Bearer $TOKEN" \
 | `services/api-gateway`   | Single entry point. Routes requests by path (Spring Cloud Gateway, reactive).          |
 | `services/user-service`  | Registration, login, profile. The **only** service that issues tokens.                 |
 | `services/order-service` | Orders, the simulated payment client and the AI order assistant (Spring AI + Claude).  |
+| `services/product-service` | Catalogue & Pricing (products, SKUs, categories, prices). **Skeleton:** no endpoints yet, not routed by the gateway. See [service boundaries](docs/architecture/service-boundaries.md). |
 | `libs/common`            | Shared plumbing for servlet services: request logging, error format, JWT security.     |
 
 ### Key design decisions
@@ -187,7 +189,7 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 - **Apps only use the OpenTelemetry API.** The Java agent (attached by `bootRun`) exports everything over OTLP.
 - **Only the Collector knows the backends** (`deploy/otel/collector.yaml`). To switch a backend, edit its exporters.
 - **One request = one trace + one `X-Request-Id`** across gateway and services. Every log line in Loki has a `trace_id`.
-- **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`).
+- **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`, `product-service`).
 
 | Type           | Names                                                                                                                          |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------|
@@ -209,12 +211,12 @@ Each service reads `src/main/resources/application.yaml`. Override with environm
 
 | Variable                                       | Used by     | Default                                              |
 |------------------------------------------------|-------------|------------------------------------------------------|
-| `DB_USERNAME` / `DB_PASSWORD`                  | user, order | `user_service` / `order_service` (role name = password) |
-| `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD`       | Compose     | `user_service` / `order_service`; must equal each service's `DB_PASSWORD` |
+| `DB_USERNAME` / `DB_PASSWORD`                  | user, order, product | `user_service` / `order_service` / `product_service` (role name = password) |
+| `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` / `PRODUCT_DB_PASSWORD` | Compose | `user_service` / `order_service` / `product_service`; must equal each service's `DB_PASSWORD` |
 | `POSTGRES_ADMIN_PASSWORD`                      | Compose     | `observability` (admin account; applied only when the volume is created) |
 | `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`           | user        | empty → temporary dev keys                           |
-| `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order | `http://localhost:8081` / `observability-api`        |
-| `USER_SERVICE_JWKS_URI`                        | order       | `http://localhost:8081/.well-known/jwks.json`        |
+| `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order, product | `http://localhost:8081` / `observability-api` |
+| `USER_SERVICE_JWKS_URI`                        | order, product | `http://localhost:8081/.well-known/jwks.json`     |
 | `USER_SERVICE_URL` / `ORDER_SERVICE_URL`       | gateway     | `http://localhost:8081` / `http://localhost:8082`    |
 | `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
@@ -230,7 +232,8 @@ Each service reads `src/main/resources/application.yaml`. Override with environm
 ./gradlew build      # compile + test everything
 ```
 
-Tests use an in-memory H2 database, so **no Docker is needed**.
+Most tests use an in-memory H2 database, so **no Docker is needed** for them. product-service's persistence tests run
+against a real PostgreSQL through Testcontainers. With Docker running they execute; without Docker they're skipped.
 
 > [!NOTE]
 > A test `application.yaml` fully **replaces** the main one, so any setting a test needs must be repeated there.

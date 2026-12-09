@@ -1,0 +1,55 @@
+### Product service (:8083): skeleton. Only platform behaviour exists yet (no product endpoints).
+### Not routed by the gateway yet, so both environments call :8083 directly.
+
+### Health (open, no token)
+GET {{productService}}/actuator/health
+
+> {%
+    client.test("health is UP", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.status === "UP", "status " + response.body.status);
+    });
+%}
+
+### Readiness probe (open)
+GET {{productService}}/actuator/health/readiness
+
+> {%
+    client.test("ready", () => client.assert(response.status === 200, "status " + response.status));
+%}
+
+### API without a token: 401 problem+json, request id echoed
+GET {{productService}}/api/v1/products
+X-Request-Id: http-client-product-1
+
+> {%
+    client.test("401 UNAUTHENTICATED", () => {
+        client.assert(response.status === 401, "status " + response.status);
+        client.assert(response.body.code === "UNAUTHENTICATED", "code " + response.body.code);
+        client.assert(response.headers.valueOf("X-Request-Id") === "http-client-product-1", "request id not echoed");
+    });
+%}
+
+### Log in (same as in user-service.http, so this file works on its own)
+POST {{userService}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+> {%
+    client.global.set("token", response.body.access_token);
+%}
+
+### With a token: no product endpoints yet, so 404 problem+json
+GET {{productService}}/api/v1/products
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("404 NOT_FOUND until endpoints exist", () => {
+        client.assert(response.status === 404, "status " + response.status);
+        client.assert(response.body.code === "NOT_FOUND", "code " + response.body.code);
+    });
+%}
