@@ -1,5 +1,5 @@
 # Local infrastructure for the microservices (api-gateway :8080, user-service :8081,
-# order-service :8082), which you run separately with `./gradlew :services:<name>:bootRun`.
+# order-service :8082, product-service :8083), which you run separately with `./gradlew :services:<name>:bootRun`.
 # They push traces, metrics and logs over OTLP (via the OpenTelemetry Java agent) to the collector on :4318.
 services:
 
@@ -20,7 +20,8 @@ services:
       timeout: 5s
       retries: 5
 
-  # Creates the per-service roles and databases (user_service/user_db, order_service/order_db) and sets their
+  # Creates the per-service roles and databases (user_service/user_db, order_service/order_db,
+  # product_service/product_db) and sets their
   # passwords. Runs on every `up` and is idempotent, so it also repairs a volume created before this script existed.
   # Passwords must match each service's DB_PASSWORD (both default to the role name).
   postgres-init:
@@ -39,6 +40,8 @@ services:
       - user_password=${USER_DB_PASSWORD:-user_service}
       - -v
       - order_password=${ORDER_DB_PASSWORD:-order_service}
+      - -v
+      - product_password=${PRODUCT_DB_PASSWORD:-product_service}
       - -f
       - /init/init-databases.sql
     volumes:

@@ -7,6 +7,10 @@ paths:
 
 ## Package layout per service (`org.alim.<service>`)
 
+user-service and order-service use the layer-first layout below. **product-service uses a package-by-feature DDD
+layout** (`<feature>/{domain,application,api,infrastructure}`) defined in `services/product-service/AGENTS.md`,
+which takes precedence there. New services follow product-service's layout unless an ADR says otherwise.
+
 | Package                            | Contains                                                                                                     | May depend on                            |
 |------------------------------------|--------------------------------------------------------------------------------------------------------------|------------------------------------------|
 | `api`                              | `@RestController`s, request/response `record`s, the service's `@RestControllerAdvice`                        | `service`, `domain`, `org.alim.common`   |

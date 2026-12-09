@@ -17,9 +17,11 @@ circuit-breaker trips actually happen. See README.md for the architecture diagra
 docker compose up -d                 # Postgres, OTel Collector, Prometheus, Alertmanager, Tempo, Loki, Grafana (services are NOT in compose)
 ./gradlew :services:user-service:bootRun    # :8081 (needs Postgres from compose)
 ./gradlew :services:order-service:bootRun   # :8082 (needs Postgres; fetches JWKS from user-service lazily)
+./gradlew :services:product-service:bootRun # :8083 (needs Postgres; skeleton, health endpoints only)
 ./gradlew :services:api-gateway:bootRun     # :8080
 ./gradlew build                      # compile + test everything
-./gradlew test                       # all tests; uses in-memory H2, no compose services needed
+./gradlew test                       # all tests; in-memory H2, no compose services needed (product-service's
+                                     # PostgreSQL Testcontainers tests run when Docker is up, else they're skipped)
 ./gradlew :services:order-service:test --tests 'org.alim.order.service.OrderServiceTest'
 ./gradlew :services:order-service:test --tests 'org.alim.order.service.OrderServiceTest.someMethod'
 ```
@@ -57,6 +59,16 @@ The conventions are layered, from general to specific. When two layers disagree,
 When you change a convention or an invariant, update the file that states it in the same change. Edit `AGENTS.md`
 files, never the `CLAUDE.md` stubs that import them.
 
+## Architecture decisions (`docs/`)
+
+- `docs/architecture/service-boundaries.md`: bounded contexts, data ownership, aggregates, dependency rules and API
+  contracts for User, Product, Inventory and Order. Read it before adding a service, an inter-service call, or an
+  endpoint.
+- `docs/adr/`: Architecture Decision Records. Follow accepted ADRs. A change that contradicts one needs a new,
+  superseding ADR in the same change (see `docs/adr/README.md`). ADRs marked *Proposed* are the default plan but
+  aren't confirmed yet: say so when you rely on one.
+- Never add a dependency between services, or read another service's database, without an ADR (ADR-0003, ADR-0004).
+
 ## Prompt log (`prompts/`)
 
 Every prompt the user submits to an AI agent in this project is recorded in `prompts/`, one Markdown file per session
@@ -75,7 +87,7 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
 ## Architecture
 
 Modules (root `build.gradle` applies the shared Java/Lombok/test config; `services/*` get the Boot plugin, `libs/*` are
-`java-library`). Package roots: `org.alim.common`, `org.alim.user`, `org.alim.order`, `org.alim.gateway`.
+`java-library`). Package roots: `org.alim.common`, `org.alim.user`, `org.alim.order`, `org.alim.product`, `org.alim.gateway`.
 
 Each module has its own `AGENTS.md` with its invariants. Read it before
 changing the module. Summary:
@@ -89,6 +101,9 @@ changing the module. Summary:
 - `services/order-service` (:8082) — orders (`/api/v1/orders`, owner-scoped), simulated payment behind
   Retry/CircuitBreaker `paymentClient`, and the Spring AI order assistant (`POST /api/v1/chat`) with Session-API
   conversation memory.
+- `services/product-service` (:8083) — Catalogue & Pricing (products, SKUs, categories, prices). **Skeleton** with a
+  package-by-feature DDD layout (`<feature>/{domain,application,api,infrastructure}`), unlike the layer-first
+  user/order services. No endpoints yet; not routed by the gateway.
 - `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
   path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.
@@ -103,7 +118,7 @@ changing the module. Summary:
   `deploy/prometheus/alerts.yml` and `deploy/grafana/dashboards/orders-dashboard.json`. Renaming a meter or the
   `paymentClient` Resilience4j instance breaks alerts/dashboards. Alerts also depend on the Prometheus `job` label,
   which is the OTel `service.name` (= Gradle project name via `OTEL_SERVICE_NAME` in `bootRun`): `api-gateway`,
-  `user-service`, `order-service`. `ServiceDown` uses `absent_over_time(target_info{job=...})` because pushed
+  `user-service`, `order-service`, `product-service`. `ServiceDown` uses `absent_over_time(target_info{job=...})` because pushed
   metrics have no `up` series.
 - **Schema**: each service owns its own database and Flyway migrations (`src/main/resources/db/migration`, naming
   `V1.001__...sql`) in `user_schema` / `order_schema` inside `user_db` / `order_db`. Databases and login roles are
@@ -114,8 +129,10 @@ changing the module. Summary:
   Hibernate runs with `ddl-auto: validate`, so entity changes need a matching new migration.
 - **Tests**: each service's `src/test/resources/application.yaml` *shadows* (does not merge with) its main
   `application.yaml`, because they share a file name. It sets H2 in PostgreSQL mode and `ddl-auto: create-drop`,
-  and anything else the test context needs (e.g. order-service's `jwk-set-uri`). Order controller tests mock
-  `PaymentClient` with `@MockitoBean` because the real one fails 10% of calls at random.
+  and anything else the test context needs (e.g. order-service's `jwk-set-uri`). product-service instead uses
+  `ddl-auto: validate` with `DATABASE_TO_LOWER=TRUE`, so its tests run the real Flyway migrations, and it adds
+  PostgreSQL Testcontainers tests. Order controller tests mock `PaymentClient` with `@MockitoBean` because the real
+  one fails 10% of calls at random.
 
 ## Local stack wiring
 

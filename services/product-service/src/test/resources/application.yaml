@@ -1,0 +1,34 @@
+# Shadows src/main/resources/application.yaml entirely (same file name on the test classpath).
+spring:
+  application:
+    name: product-service
+
+  datasource:
+    url: jdbc:h2:mem:product-service;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password:
+
+  # Same schema layout as production, so migrations are tested against product_schema.
+  flyway:
+    default-schema: product_schema
+    schemas: product_schema
+    create-schemas: true
+
+  # The schema comes from the Flyway migrations, exactly as in production; Hibernate only validates the mapping.
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: product_schema
+        jdbc:
+          time_zone: UTC
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Tests authenticate with spring-security-test's jwt() post-processor and never fetch this.
+          jwk-set-uri: http://localhost:0/.well-known/jwks.json
+          issuer-uri: http://localhost:8081
+          audiences: observability-api

@@ -6,7 +6,10 @@ paths:
 # Testing conventions
 
 - Tests run with `./gradlew test` and need nothing from Compose: H2 in PostgreSQL mode, no network, no agent. Never
-  depend on Docker, a running service, the internet or the real Anthropic API.
+  depend on a running service, the internet or the real Anthropic API.
+- **Exception: PostgreSQL integration tests** (persistence adapters, migrations, constraints, locking) use
+  Testcontainers. They extend the service's `PostgresIntegrationTest` base class and are skipped, not failed, when
+  Docker is unavailable. Keep the fast suite meaningful without them: domain logic stays in plain unit tests.
 - `src/test/resources/application.yaml` **replaces** the main one (same file name). A new main config key that
   the context needs at startup must be added there too.
 - Choose the narrowest test that proves the behaviour:
