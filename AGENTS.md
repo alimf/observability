@@ -70,6 +70,9 @@ files, never the `CLAUDE.md` stubs that import them.
 - `docs/dockerization.md` (*Proposed*): current build/runtime requirements and the plan for containerizing the
   services (opt-in `compose.app.yml`, host `bootRun` workflow unchanged). Read it before adding a Dockerfile or
   touching container configuration.
+- `docs/instrumentation-strategy.md` (*Proposed*): instrumentation inventory, gaps, and the OpenTelemetry-versus-
+  Micrometer ownership matrix (OTel stays primary; Micrometer meters exported only through the agent's bridge,
+  filtered). Read it before adding a meter, enabling Micrometer export or touching metric dependencies.
 - `docs/adr/`: Architecture Decision Records. Follow accepted ADRs. A change that contradicts one needs a new,
   superseding ADR in the same change (see `docs/adr/README.md`). ADRs marked *Proposed* are the default plan but
   aren't confirmed yet: say so when you rely on one.
