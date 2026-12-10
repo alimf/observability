@@ -64,6 +64,9 @@ files, never the `CLAUDE.md` stubs that import them.
 - `docs/architecture/service-boundaries.md`: bounded contexts, data ownership, aggregates, dependency rules and API
   contracts for User, Product, Inventory and Order. Read it before adding a service, an inter-service call, or an
   endpoint.
+- `docs/dockerization.md` (*Proposed*): current build/runtime requirements and the plan for containerizing the
+  services (opt-in Compose `apps` profile, host `bootRun` workflow unchanged). Read it before adding a Dockerfile or
+  touching container configuration.
 - `docs/adr/`: Architecture Decision Records. Follow accepted ADRs. A change that contradicts one needs a new,
   superseding ADR in the same change (see `docs/adr/README.md`). ADRs marked *Proposed* are the default plan but
   aren't confirmed yet: say so when you rely on one.
