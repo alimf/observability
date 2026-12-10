@@ -102,19 +102,37 @@ def kind(text):
     return None
 
 
-def entry(when, text, pasted=()):
-    text = redact(text.rstrip())
+# The hook gets pasted text inline, wrapped in these tags; the log keeps only the text.
+PASTE_TAG = re.compile(r'^[ \t]*</?pasted_content\b[^>\n]*>[ \t]*\n?', re.M)
+PASTE_PLACEHOLDER = re.compile(r'\[Pasted text #(\d+)(?: \+\d+ lines)?\]')
+
+
+def expand_pastes(text, pasted):
+    """Puts each pasted text where Claude Code's "[Pasted text #N +M lines]" placeholder stands."""
+    missing = False
+
+    def paste(match):
+        nonlocal missing
+        content = pasted.get(match.group(1))
+        if content:
+            return content.rstrip()
+        missing = True
+        return match.group(0)
+
+    return PASTE_PLACEHOLDER.sub(paste, PASTE_TAG.sub('', text)).strip(), missing
+
+
+def entry(when, text, pasted=None):
+    text, missing = expand_pastes(text.rstrip(), pasted or {})
+    text = redact(text)
     k = kind(text)
     lines = [f"## {when:%H:%M}" + (f" · {k}" if k else ""), ""]
     if k:
         lines.append(f"`{text}`")
     else:
         lines += ["```text", text.replace("```", "ʼʼʼ"), "```"]
-    for content in pasted:
-        if content:
-            lines += ["", "Pasted text:", "", "```text", redact(content.rstrip()).replace("```", "ʼʼʼ"), "```"]
-        else:
-            lines += ["", "_The pasted text was not kept by Claude Code and can't be recovered._"]
+    if missing:
+        lines += ["", "_The pasted text was not kept by Claude Code and can't be recovered._"]
     return "\n".join(lines) + "\n\n"
 
 
@@ -193,7 +211,7 @@ def rebuild():
             f.write(header(start, session_id))
             for e in items:
                 when = datetime.datetime.fromtimestamp(e['timestamp'] / 1000)
-                pasted = [p.get('content', '') for p in (e.get('pastedContents') or {}).values()]
+                pasted = {str(p.get('id', key)): p.get('content', '') for key, p in (e.get('pastedContents') or {}).items()}
                 f.write(entry(when, e['display'], pasted))
     write_readme()
     print(f"rebuilt {len(sessions)} sessions in {OUT}")
