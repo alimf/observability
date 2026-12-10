@@ -150,6 +150,25 @@ public final class Product {
         this.status = ProductStatus.ARCHIVED;
     }
 
+    /**
+     * Moves the product to {@code target} through the matching lifecycle operation ({@link #activate},
+     * {@link #deactivate} or {@link #archive}), so a "target state" request obeys the same rules. Going back to
+     * {@code DRAFT} is never allowed.
+     */
+    public void changeStatus(ProductStatus target) {
+
+        if (target == null) {
+            throw new InvalidProductException("status", "status is required");
+        }
+
+        switch (target) {
+            case ACTIVE -> activate();
+            case INACTIVE -> deactivate();
+            case ARCHIVED -> archive();
+            case DRAFT -> throw new ProductStateException(id, status, "moved back to DRAFT");
+        }
+    }
+
     public ProductId id() {
         return id;
     }

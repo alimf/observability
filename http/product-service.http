@@ -1,8 +1,10 @@
-### Product service (:8083): skeleton. Only platform behaviour exists yet (no product endpoints).
-### Not routed by the gateway yet, so both environments call :8083 directly.
+### Product service (:8083): product catalogue. Routed by the gateway under /api/v1/products.
+### Reads are public. Creating and changing products needs a token with the ADMIN role, and there is no way to get one
+### yet: self-registered users are USER (ADR-0008 plans a configured first admin). With a USER token, the admin
+### requests below show the 403 FORBIDDEN answer.
 
-### Health (open, no token)
-GET {{productService}}/actuator/health
+### Health (open, no token; always direct: actuator isn't routed)
+GET http://localhost:8083/actuator/health
 
 > {%
     client.test("health is UP", () => {
@@ -11,24 +13,30 @@ GET {{productService}}/actuator/health
     });
 %}
 
-### Readiness probe (open)
-GET {{productService}}/actuator/health/readiness
+### OpenAPI document (open). Swagger UI: http://localhost:8083/swagger-ui.html
+GET http://localhost:8083/v3/api-docs
 
-> {%
-    client.test("ready", () => client.assert(response.status === 200, "status " + response.status));
-%}
+###
+### Catalogue (public)
+###
 
-### API without a token: 401 problem+json, request id echoed
-GET {{productService}}/api/v1/products
+### Browse sellable products, ordered by name (size 1-100)
+GET {{productService}}/api/v1/products?page=0&size=20
 X-Request-Id: http-client-product-1
 
 > {%
-    client.test("401 UNAUTHENTICATED", () => {
-        client.assert(response.status === 401, "status " + response.status);
-        client.assert(response.body.code === "UNAUTHENTICATED", "code " + response.body.code);
+    client.test("200 without a token, request id echoed", () => {
+        client.assert(response.status === 200, "status " + response.status);
         client.assert(response.headers.valueOf("X-Request-Id") === "http-client-product-1", "request id not echoed");
     });
 %}
+
+### One product: 404 PRODUCT_NOT_FOUND unless it is ACTIVE (admins see every state)
+GET {{productService}}/api/v1/products/{{productId}}
+
+###
+### Management (ADMIN)
+###
 
 ### Log in (same as in user-service.http, so this file works on its own)
 POST {{userService}}/api/v1/auth/login
@@ -39,17 +47,89 @@ Content-Type: application/json
   "password": "{{password}}"
 }
 
+> {% client.global.set("token", response.body.access_token); %}
+
+### Create a product as DRAFT (201 + Location). Saves {{productId}}. 409 SKU_ALREADY_EXISTS on a second run:
+### SKUs are never reused, so change it.
+POST {{productService}}/api/v1/products
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "sku": "MUG-001",
+  "name": "Coffee mug",
+  "description": "White, 330 ml",
+  "price": { "amount": 8.50, "currency": "EUR" }
+}
+
 > {%
-    client.global.set("token", response.body.access_token);
+    if (response.status === 201) {
+        client.global.set("productId", response.body.id);
+    }
 %}
 
-### With a token: no product endpoints yet, so 404 problem+json
-GET {{productService}}/api/v1/products
+### Change attributes (omitted fields stay as they are; "" removes the description)
+PATCH {{productService}}/api/v1/products/{{productId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "Coffee mug, large",
+  "price": { "amount": 9.90, "currency": "EUR" }
+}
+
+### Activate: now visible in the public catalogue (needs a price)
+PATCH {{productService}}/api/v1/products/{{productId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "status": "ACTIVE" }
+
+### Deactivate (temporarily not sellable; can be activated again)
+PATCH {{productService}}/api/v1/products/{{productId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "status": "INACTIVE" }
+
+### Archive (for good; read-only afterwards). Active products must be deactivated first.
+PATCH {{productService}}/api/v1/products/{{productId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "status": "ARCHIVED" }
+
+### Admin list, filtered by status
+GET {{productService}}/api/v1/products?status=ARCHIVED
 Authorization: Bearer {{token}}
 
+###
+### Error cases
+###
+
+### 401: changes need a token
+POST {{productService}}/api/v1/products
+Content-Type: application/json
+
+{ "sku": "MUG-002", "name": "Mug" }
+
 > {%
-    client.test("404 NOT_FOUND until endpoints exist", () => {
-        client.assert(response.status === 404, "status " + response.status);
-        client.assert(response.body.code === "NOT_FOUND", "code " + response.body.code);
+    client.test("401 UNAUTHENTICATED", () => {
+        client.assert(response.status === 401, "status " + response.status);
+        client.assert(response.body.code === "UNAUTHENTICATED", "code " + response.body.code);
     });
 %}
+
+### 400 VALIDATION_ERROR: malformed request, errors[] lists each field (checked before the role, so any token)
+POST {{productService}}/api/v1/products
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "name": "", "price": { "amount": -1, "currency": "eur" } }
+
+### 422 INVALID_PRODUCT_PRICE: JPY has no decimal places (or 403 with a non-admin token)
+POST {{productService}}/api/v1/products
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "sku": "TEA-JP-1", "name": "Tea", "price": { "amount": 1500.50, "currency": "JPY" } }

@@ -3,7 +3,7 @@
 Spring Cloud Gateway **server-webflux** (reactive). Package root `org.alim.gateway`.
 
 - **Routing only.** Routes live in `application.yaml` under `spring.cloud.gateway.server.webflux.routes`, by path,
-  to `USER_SERVICE_URL` / `ORDER_SERVICE_URL`. Prefer config routes to Java `RouteLocator` beans.
+  to `USER_SERVICE_URL` / `ORDER_SERVICE_URL` / `PRODUCT_SERVICE_URL`. Prefer config routes to Java `RouteLocator` beans.
 - **No auth at the gateway.** Services enforce authentication and ownership themselves (zero trust between
   services), and the gateway forwards `Authorization` untouched. Don't add token validation, user lookups or
   business rules here. Ask first if a change seems to need it.

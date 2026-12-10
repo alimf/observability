@@ -42,11 +42,24 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 30s
 
-# Every endpoint requires a token by default. Public catalogue reads (docs/architecture/service-boundaries.md §7.2)
-# are added here, as "GET /api/v1/products/**" etc., together with the endpoints that serve them.
+# Every endpoint requires a token by default. Public: catalogue reads (docs/architecture/service-boundaries.md §7.2;
+# customers only ever see sellable products there) and the API documentation. Writes need ROLE_ADMIN (@PreAuthorize).
 app:
   security:
-    public-paths: [ ]
+    public-paths:
+      - "GET /api/v1/products"
+      - "GET /api/v1/products/*"
+      - "GET /v3/api-docs/**"
+      - "GET /swagger-ui.html"
+      - "GET /swagger-ui/**"
+
+# Set SPRINGDOC_API_DOCS_ENABLED=false and SPRINGDOC_SWAGGER_UI_ENABLED=false to switch the documentation off.
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  default-produces-media-type: application/json
 
 management:
   endpoints:

@@ -1,4 +1,4 @@
-### API gateway (:8080): routing and request ids. Business calls are in user-service.http / order-service.http
+### API gateway (:8080): routing and request ids. Business calls are in user-, order- and product-service.http
 ### (use the "gateway" environment to send them through here).
 
 ### Health
@@ -35,6 +35,9 @@ GET {{gateway}}/api/v1/users/me
 
 ### Routed to order-service
 GET {{gateway}}/api/v1/orders
+
+### Routed to product-service (public catalogue read: 200 without a token)
+GET {{gateway}}/api/v1/products
 
 ### 404: no route for this path (also /.well-known/jwks.json, which stays internal)
 GET {{gateway}}/api/v1/unknown

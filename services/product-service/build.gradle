@@ -7,6 +7,10 @@ dependencies {
     implementation 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
 
+    // OpenAPI document generated from the controllers (/v3/api-docs) and Swagger UI. Not in the Boot BOM, so the
+    // version is pinned; 3.2.x is built against Spring Boot 4.2.
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1'
+
     // Telemetry: no exporter/registry dependencies. The OpenTelemetry Java agent (see root build.gradle)
     // supplies the SDK and exports traces, metrics and logs over OTLP.
 

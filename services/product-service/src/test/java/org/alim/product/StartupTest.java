@@ -59,7 +59,8 @@ class StartupTest {
     @Test
     void apiRequiresTokenByDefault() throws Exception {
 
-        mockMvc.perform(get("/api/v1/products"))
+        // Catalogue reads are public on purpose (app.security.public-paths); any other API path needs a token.
+        mockMvc.perform(get("/api/v1/unknown"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
@@ -68,8 +69,8 @@ class StartupTest {
     @Test
     void unknownPathForAuthenticatedUserIsProblemDetailNotFound() throws Exception {
 
-        // No product endpoints exist yet; the common error handling must still answer in the standard format.
-        mockMvc.perform(get("/api/v1/products").with(jwt().jwt(token -> token.claim("roles", List.of("USER")))))
+        // The common error handling answers unmapped paths in the standard format.
+        mockMvc.perform(get("/api/v1/unknown").with(jwt().jwt(token -> token.claim("roles", List.of("USER")))))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"))
@@ -80,7 +81,7 @@ class StartupTest {
     void requestIdIsEchoedEvenWhenRequestIsRejected() throws Exception {
 
         // The logging filter runs before Spring Security (and skips /actuator/**), so use an API path.
-        mockMvc.perform(get("/api/v1/products").header("X-Request-Id", "startup-test-1"))
+        mockMvc.perform(get("/api/v1/unknown").header("X-Request-Id", "startup-test-1"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("X-Request-Id", "startup-test-1"));
     }

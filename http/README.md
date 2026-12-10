@@ -6,7 +6,7 @@ Ready-to-run requests for every service, for IntelliJ IDEA's built-in HTTP Clien
 |---------------------------|-------------------------------------------------------------------------------|
 | `user-service.http`       | Register, log in, profile, JWKS, error cases, health                           |
 | `order-service.http`      | Create / list / get / cancel orders, AI assistant chat, error cases, health    |
-| `product-service.http`    | Skeleton checks: health, probes, 401 without token, 404 until endpoints exist   |
+| `product-service.http`    | Browse / get / create / update products, lifecycle, error cases, OpenAPI, health |
 | `api-gateway.http`        | Gateway health, `X-Request-Id` handling, routing checks                         |
 | `observability-stack.http`| Collector, Loki, Prometheus, Alertmanager, Tempo and Grafana checks and queries |
 

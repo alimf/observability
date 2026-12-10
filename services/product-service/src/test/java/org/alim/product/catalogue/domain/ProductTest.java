@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -353,6 +354,59 @@ class ProductTest {
                     });
 
             assertThat(product.status()).isEqualTo(from);
+        }
+    }
+
+    @Nested
+    class ChangeStatus {
+
+        @ParameterizedTest(name = "{0} -> {1}")
+        @CsvSource({
+                "DRAFT, ACTIVE",
+                "DRAFT, ARCHIVED",
+                "ACTIVE, INACTIVE",
+                "INACTIVE, ACTIVE",
+                "INACTIVE, ARCHIVED"
+        })
+        void movesToTheTargetThroughTheLifecycleOperation(ProductStatus from, ProductStatus target) {
+
+            Product product = inStatus(from);
+            product.changeStatus(target);
+
+            assertThat(product.status()).isEqualTo(target);
+        }
+
+        @Test
+        void appliesTheSameRulesAsTheOperations() {
+
+            Product product = draftWithoutPrice();
+
+            assertThatThrownBy(() -> product.changeStatus(ACTIVE))
+                    .isInstanceOfSatisfying(ProductStateException.class,
+                            e -> assertThat(e.getMessage()).endsWith("can't be activated without a price"));
+            assertThat(product.status()).isEqualTo(DRAFT);
+        }
+
+        @ParameterizedTest
+        @EnumSource(ProductStatus.class)
+        void nothingGoesBackToDraft(ProductStatus from) {
+
+            Product product = inStatus(from);
+
+            assertThatThrownBy(() -> product.changeStatus(DRAFT))
+                    .isInstanceOfSatisfying(ProductStateException.class, e -> {
+                        assertThat(e.code()).isEqualTo("PRODUCT_STATE_CONFLICT");
+                        assertThat(e.getMessage()).endsWith("can't be moved back to DRAFT");
+                    });
+            assertThat(product.status()).isEqualTo(from);
+        }
+
+        @Test
+        void targetIsRequired() {
+
+            assertThatThrownBy(() -> draft().changeStatus(null))
+                    .isInstanceOfSatisfying(InvalidProductException.class,
+                            e -> assertThat(e.field()).isEqualTo("status"));
         }
     }
 

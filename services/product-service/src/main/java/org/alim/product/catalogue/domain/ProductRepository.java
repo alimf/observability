@@ -25,6 +25,15 @@ public interface ProductRepository {
     boolean existsBySku(Sku sku);
 
     /**
+     * One page of products ordered by name, then id (a stable order for paging).
+     *
+     * @param status only products in this status, or all products when {@code null}
+     * @param page   zero-based page number
+     * @param size   page size, at least 1
+     */
+    ProductPage findPage(ProductStatus status, int page, int size);
+
+    /**
      * Inserts a new product or updates an existing one.
      *
      * @throws DuplicateSkuException if another product already uses the product's SKU
