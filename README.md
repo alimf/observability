@@ -90,7 +90,12 @@ curl -s -X POST localhost:8080/api/v1/chat -H "Authorization: Bearer $TOKEN" \
 | Prometheus      | <http://localhost:9090>                                                 |
 | Alertmanager    | <http://localhost:9093>                                                 |
 | Tempo query API | <http://localhost:3200>                                                 |
-| OTel Collector  | OTLP `:4318` (HTTP), `:4317` (gRPC) · health <http://localhost:13133>   |
+| OTel Collector  | OTLP `:4318` (HTTP) · health <http://localhost:13133>                     |
+| Loki API        | <http://localhost:3100> (curl, logcli)                                  |
+| Postgres        | `localhost:5432`                                                        |
+
+All ports are bound to `127.0.0.1`, so they're reachable from this machine only. The containers talk to each other
+by service name on separate Docker networks (`docs/dockerization.md`, section 4.5).
 
 > [!NOTE]
 > Without configured keys, the user service generates **temporary JWT keys** at startup, so tokens stop working after

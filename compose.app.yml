@@ -15,7 +15,10 @@
 # Addresses are Compose service names (postgres, user-service, otel-collector), hard-coded on purpose: .env holds the
 # host-run values (DB_HOST=localhost, ...), which would be wrong here. Everything else keeps the application's
 # defaults unless it is set in the shell or .env (the valueless entries below pass it through only if it is set).
-# Design and decisions: docs/dockerization.md (section 4.3).
+# Networks: apps (gateway <-> services, JWKS), data (Postgres), telemetry (OTLP to the Collector); see the networks
+# block at the end and docker-compose.yml. Service ports are published on 127.0.0.1 for the http/ "direct" environment,
+# Swagger UI and debugging; containers talk to each other by service name, never through them.
+# Design and decisions: docs/dockerization.md (sections 4.3 and 4.5).
 
 x-app: &app
   init: true                      # tini as PID 1: forwards SIGTERM to the JVM and reaps child processes
@@ -64,6 +67,7 @@ services:
       JWT_PUBLIC_KEY:
     ports:
       - "127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}:8081"
+    networks: [ apps, data, telemetry ]
     mem_limit: 512m
     depends_on:
       <<: *app-depends-on
@@ -92,6 +96,7 @@ services:
       ASSISTANT_CONVERSATION_TTL:
     ports:
       - "127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}:8082"
+    networks: [ apps, data, telemetry ] # apps also routes to the internet (Anthropic API)
     mem_limit: 768m               # Spring AI on top of JPA
     depends_on:
       <<: *app-depends-on
@@ -116,6 +121,7 @@ services:
       USER_SERVICE_JWKS_URI: http://user-service:8081/.well-known/jwks.json
     ports:
       - "127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}:8083"
+    networks: [ apps, data, telemetry ]
     mem_limit: 512m
     depends_on:
       <<: *app-depends-on
@@ -125,7 +131,7 @@ services:
       <<: *healthcheck
       test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8083 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
 
-  # The only service published on all interfaces, like a host-run gateway.
+  # The entry point. No database network: the gateway only routes.
   api-gateway:
     <<: *app
     image: ${API_GATEWAY_IMAGE:-observability/api-gateway:local}
@@ -139,7 +145,8 @@ services:
       ORDER_SERVICE_URL: http://order-service:8082
       PRODUCT_SERVICE_URL: http://product-service:8083
     ports:
-      - "${API_GATEWAY_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${API_GATEWAY_HTTP_PORT:-8080}:8080"
+    networks: [ apps, telemetry ]
     mem_limit: 384m
     depends_on:
       <<: *app-depends-on
@@ -152,3 +159,7 @@ services:
     healthcheck:
       <<: *healthcheck
       test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
+
+# Defined here because only the services use it; data and telemetry come from docker-compose.yml.
+networks:
+  apps:

@@ -152,6 +152,10 @@ changing the module. Summary:
   need goes into `compose.app.yml` too. Images are `${<SERVICE>_IMAGE:-observability/<service>:local}`, built locally
   or supplied as a digest reference (`up --no-build`). `OTEL_SERVICE_NAME` comes from the image (`SERVICE`), so the
   Prometheus `job` stays the Gradle project name.
+- **Compose networking**: containers reach each other only by service name, on four networks (`apps`, `data`,
+  `telemetry`, `monitoring`; `docs/dockerization.md` 4.5). Put a new service only on the networks it talks over, and
+  a service that needs a new peer on that peer's network. Never add `container_name`, fixed IPs or host networking.
+  Publish a port only for host access, always as `127.0.0.1:<port>:<port>`.
 - **Externalized configuration**: environment-specific settings are `${VARIABLE:host-default}` placeholders in each
   `application.yaml` (`DB_HOST`/`DB_PORT`, `<SERVICE>_DB_PASSWORD`, `<SERVICE>_HTTP_PORT`, `*_SERVICE_URL`,
   `USER_SERVICE_JWKS_URI`), so a host run needs no variables. `.env.example` documents them all; `.env` is git-ignored.
