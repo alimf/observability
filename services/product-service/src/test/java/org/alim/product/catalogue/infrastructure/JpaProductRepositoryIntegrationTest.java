@@ -27,6 +27,7 @@ import org.alim.product.PostgresIntegrationTest;
 import org.alim.product.catalogue.domain.DuplicateSkuException;
 import org.alim.product.catalogue.domain.Product;
 import org.alim.product.catalogue.domain.ProductId;
+import org.alim.product.catalogue.domain.ProductPage;
 import org.alim.product.catalogue.domain.ProductRepository;
 import org.alim.product.catalogue.domain.ProductStatus;
 import org.alim.product.shared.domain.Money;
@@ -347,6 +348,31 @@ class JpaProductRepositoryIntegrationTest extends PostgresIntegrationTest {
         assertThatThrownBy(() -> insertRaw(saved.sku().value(), "Copy", new BigDecimal("1"), "EUR", "DRAFT"))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining(JpaProductRepository.SKU_UNIQUE_CONSTRAINT);
+    }
+
+    @Test
+    void pagesAreOrderedByNameThenIdAndFilteredByStatus() {
+
+        // Other tests' products share the table, so only this test's (found by their unique name) are compared.
+        String name = "Paging " + uniqueSku();
+        Product first = Product.restore(ProductId.newId(), uniqueSku(), name + " A", null, PRICE, ProductStatus.INACTIVE);
+        Product second = Product.restore(ProductId.newId(), uniqueSku(), name + " B", null, PRICE, ProductStatus.INACTIVE);
+        Product draft = Product.create(ProductId.newId(), uniqueSku(), name + " C", null, PRICE);
+        inTransaction(() -> List.of(second, draft, first).forEach(repository::save));
+
+        ProductPage page = inTransaction(() -> repository.findPage(ProductStatus.INACTIVE, 0, 100));
+
+        List<ProductId> ours = page.products().stream()
+                .filter(product -> product.name().startsWith(name))
+                .map(Product::id)
+                .toList();
+        assertThat(ours).containsExactly(first.id(), second.id());
+        assertThat(page.products()).allMatch(product -> product.status() == ProductStatus.INACTIVE);
+        assertThat(page.totalElements()).isGreaterThanOrEqualTo(2);
+
+        ProductPage all = inTransaction(() -> repository.findPage(null, 0, 1));
+        assertThat(all.products()).hasSize(1);
+        assertThat(all.totalElements()).isGreaterThanOrEqualTo(3);
     }
 
     @Test

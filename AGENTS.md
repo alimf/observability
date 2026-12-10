@@ -17,7 +17,7 @@ circuit-breaker trips actually happen. See README.md for the architecture diagra
 docker compose up -d                 # Postgres, OTel Collector, Prometheus, Alertmanager, Tempo, Loki, Grafana (services are NOT in compose)
 ./gradlew :services:user-service:bootRun    # :8081 (needs Postgres from compose)
 ./gradlew :services:order-service:bootRun   # :8082 (needs Postgres; fetches JWKS from user-service lazily)
-./gradlew :services:product-service:bootRun # :8083 (needs Postgres; skeleton, health endpoints only)
+./gradlew :services:product-service:bootRun # :8083 (needs Postgres; product catalogue, OpenAPI at /swagger-ui.html)
 ./gradlew :services:api-gateway:bootRun     # :8080
 ./gradlew build                      # compile + test everything
 ./gradlew test                       # all tests; in-memory H2, no compose services needed (product-service's
@@ -79,6 +79,19 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
 - **Other agents:** at the start of each turn, record the user's prompt exactly as written (not a summary), with one
   session name per conversation:
   `python3 scripts/prompts.py add <agent>-<YYYY-MM-DD> <<'EOF'` … prompt … `EOF`.
+- Git operations are not recorded: `!git`/`!gh` shell commands, git slash commands (`/ship`, `/steward`, ...) and
+  prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"). A prompt
+  that also asks for other work is kept whole. `is_git_operation` in the script decides; other agents skip the same
+  prompts.
+- **Link commits and PRs to their prompts**, so work can be traced back to what was asked:
+  - Every commit message ends with one `Prompt: prompts/<session file>.md#<HHMM>` trailer per prompt that led to
+    the change, before `Co-Authored-By`. `#<HHMM>` is the anchor GitHub makes from the prompt's `## HH:MM` heading
+    (`#1638`; a repeated time in the same file gets `-1`, `-2`, ...). Find a prompt's commits with
+    `git log --grep 'prompts/<session file>.md#<HHMM>'`.
+  - Every PR description has a `## Prompts` section: one permalink per prompt
+    (`https://github.com/<owner>/<repo>/blob/<commit sha>/prompts/<session file>.md#<HHMM>`, a SHA so the link
+    survives branch deletion) with the prompt's first line.
+  - Git-only prompts ("commit and push", ...) aren't in the log, so they aren't referenced.
 - Never edit, reorder or delete existing entries by hand. To regenerate Claude Code sessions from its local log,
   run `python3 scripts/prompts.py rebuild` (other sessions' files are kept).
 - The script redacts obvious secrets (API keys, tokens, private keys), but it is a safety net: never paste secrets
@@ -101,11 +114,12 @@ changing the module. Summary:
 - `services/order-service` (:8082) — orders (`/api/v1/orders`, owner-scoped), simulated payment behind
   Retry/CircuitBreaker `paymentClient`, and the Spring AI order assistant (`POST /api/v1/chat`) with Session-API
   conversation memory.
-- `services/product-service` (:8083) — Catalogue & Pricing (products, SKUs, categories, prices). **Skeleton** with a
+- `services/product-service` (:8083) — Catalogue & Pricing (products, SKUs, categories, prices), with a
   package-by-feature DDD layout (`<feature>/{domain,application,api,infrastructure}`), unlike the layer-first
-  user/order services. No endpoints yet; not routed by the gateway.
+  user/order services. Products: `/api/v1/products` (public reads of sellable products, `ROLE_ADMIN` writes and
+  lifecycle), documented with springdoc OpenAPI (`/v3/api-docs`). Categories and pricing are not built yet.
 - `services/api-gateway` (:8080) — Spring Cloud Gateway server-webflux (does NOT depend on `libs/common`). Static routes by
-  path to user/order service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
+  path to user/order/product service (`USER_SERVICE_URL`, `ORDER_SERVICE_URL`, `PRODUCT_SERVICE_URL`), `RequestIdFilter` ensures `X-Request-Id`. No
   auth at the gateway; services enforce it themselves.
 
 ### Cross-cutting coupling to keep in sync

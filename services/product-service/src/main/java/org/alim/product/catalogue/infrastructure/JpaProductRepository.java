@@ -4,6 +4,9 @@ import java.util.Locale;
 import java.util.Optional;
 
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,7 +14,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.alim.product.catalogue.domain.DuplicateSkuException;
 import org.alim.product.catalogue.domain.Product;
 import org.alim.product.catalogue.domain.ProductId;
+import org.alim.product.catalogue.domain.ProductPage;
 import org.alim.product.catalogue.domain.ProductRepository;
+import org.alim.product.catalogue.domain.ProductStatus;
 import org.alim.product.shared.domain.Sku;
 
 /**
@@ -32,6 +37,9 @@ class JpaProductRepository implements ProductRepository {
 
     static final String SKU_UNIQUE_CONSTRAINT = "uq_products_sku";
 
+    // Matches the (status, name, id) browse index; id makes the order total, so pages never overlap.
+    private static final Sort BROWSE_ORDER = Sort.by("name", "id");
+
     private final ProductJpaRepository jpa;
 
     JpaProductRepository(ProductJpaRepository jpa) {
@@ -51,6 +59,20 @@ class JpaProductRepository implements ProductRepository {
     @Override
     public boolean existsBySku(Sku sku) {
         return jpa.existsBySku(sku.value());
+    }
+
+    @Override
+    public ProductPage findPage(ProductStatus status, int page, int size) {
+
+        PageRequest request = PageRequest.of(page, size, BROWSE_ORDER);
+        Page<ProductEntity> entities = status == null ? jpa.findAll(request) : jpa.findByStatus(status, request);
+
+        return new ProductPage(
+                entities.getContent().stream().map(ProductEntity::toDomain).toList(),
+                page,
+                size,
+                entities.getTotalElements()
+        );
     }
 
     @Override

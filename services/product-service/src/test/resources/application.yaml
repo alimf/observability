@@ -32,3 +32,13 @@ spring:
           jwk-set-uri: http://localhost:0/.well-known/jwks.json
           issuer-uri: http://localhost:8081
           audiences: observability-api
+
+# Same as in the main application.yaml (this file replaces it, it doesn't merge).
+app:
+  security:
+    public-paths:
+      - "GET /api/v1/products"
+      - "GET /api/v1/products/*"
+      - "GET /v3/api-docs/**"
+      - "GET /swagger-ui.html"
+      - "GET /swagger-ui/**"

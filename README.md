@@ -41,7 +41,7 @@ docker compose up -d
 ```bash
 ./gradlew :services:user-service:bootRun    # http://localhost:8081
 ./gradlew :services:order-service:bootRun   # http://localhost:8082
-./gradlew :services:product-service:bootRun # http://localhost:8083 (skeleton: health only, optional)
+./gradlew :services:product-service:bootRun # http://localhost:8083 (product catalogue, optional)
 ./gradlew :services:api-gateway:bootRun     # http://localhost:8080  ← call this one
 ```
 
@@ -119,7 +119,7 @@ curl -s -X POST localhost:8080/api/v1/chat -H "Authorization: Bearer $TOKEN" \
 | `services/api-gateway`   | Single entry point. Routes requests by path (Spring Cloud Gateway, reactive).          |
 | `services/user-service`  | Registration, login, profile. The **only** service that issues tokens.                 |
 | `services/order-service` | Orders, the simulated payment client and the AI order assistant (Spring AI + Claude).  |
-| `services/product-service` | Catalogue & Pricing (products, SKUs, categories, prices). **Skeleton:** no endpoints yet, not routed by the gateway. See [service boundaries](docs/architecture/service-boundaries.md). |
+| `services/product-service` | Catalogue & Pricing: products with their price and lifecycle (categories and price history come later). OpenAPI docs at <http://localhost:8083/swagger-ui.html>. See [service boundaries](docs/architecture/service-boundaries.md). |
 | `libs/common`            | Shared plumbing for servlet services: request logging, error format, JWT security.     |
 
 ### Key design decisions
@@ -162,6 +162,10 @@ All calls go through the gateway: `http://localhost:8080/api/v1`
 | `GET`   | `/orders`      | bearer | Caller's orders, newest first. `?page=0&size=20` (max 100).   |
 | `GET`   | `/orders/{id}` | bearer | One of the caller's orders.                                   |
 | `PATCH` | `/orders/{id}` | bearer | `{"status": "CANCELLED"}`; `409` if it can't be cancelled.    |
+| `GET`   | `/products`    | public | Browse sellable products, by name. `?page=0&size=20` (max 100). Admins see all and may filter `?status=DRAFT`. |
+| `GET`   | `/products/{id}` | public | One sellable product (admins: any product); `404` otherwise.   |
+| `POST`  | `/products`    | admin  | Create a product as `DRAFT`: `{"sku", "name", "description"?, "price"?: {"amount", "currency"}}`. `201` + `Location`; `409` if the SKU was ever used. |
+| `PATCH` | `/products/{id}` | admin | Change `name`, `description`, `price`, and/or move to `status` `ACTIVE`, `INACTIVE` or `ARCHIVED`; `409` if the lifecycle doesn't allow it. |
 | `POST`  | `/chat`        | bearer | Ask the AI assistant about **your** orders. `{"message", "conversationId"?}` → `{"conversationId", "reply"}`; send `conversationId` back to continue. `404` unknown conversation, `409` conversation full. |
 
 **Status codes**
@@ -170,8 +174,10 @@ All calls go through the gateway: `http://localhost:8080/api/v1`
 |-------|-----------------------------------------------|
 | `400` | Validation error                              |
 | `401` | Missing or invalid token                      |
-| `404` | Unknown order, or an order you don't own      |
-| `409` | Conflict (email taken, can't cancel, conversation full) |
+| `403` | Admin role required (product changes)         |
+| `404` | Unknown order, or an order you don't own; unknown product, or one customers can't see |
+| `409` | Conflict (email taken, can't cancel, conversation full, SKU taken, product lifecycle, concurrent change) |
+| `422` | Well-formed but breaks a business rule (product SKU format, price decimals, currency) |
 | `502` | Payment declined                              |
 | `503` | Payment circuit breaker is open, or the AI assistant is unavailable |
 
@@ -218,6 +224,7 @@ Each service reads `src/main/resources/application.yaml`. Override with environm
 | `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order, product | `http://localhost:8081` / `observability-api` |
 | `USER_SERVICE_JWKS_URI`                        | order, product | `http://localhost:8081/.well-known/jwks.json`     |
 | `USER_SERVICE_URL` / `ORDER_SERVICE_URL`       | gateway     | `http://localhost:8081` / `http://localhost:8082`    |
+| `PRODUCT_SERVICE_URL`                          | gateway     | `http://localhost:8083`                              |
 | `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
