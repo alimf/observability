@@ -2,10 +2,10 @@
 
 **Status:** Proposed (2026-12-10). Section 4 is the plan and section 5 lists the decisions to confirm.
 
-**Progress:** steps 0–3 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
+**Progress:** steps 0–5 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
 `.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
-(section 4.2). Sections 1–3 describe the state *before* them; where that changed, the text says so. Compose doesn't
-run the images yet (step 4).
+(section 4.2); `compose.app.yml` for running the services in Compose (section 4.3). Sections 1–3 describe the state
+*before* them; where that changed, the text says so.
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
 
@@ -139,7 +139,7 @@ unchanged (D7).
 | 9090, 9093, 3200, 3100, 3000 | Prometheus, Alertmanager, Tempo, Loki (loopback), Grafana | |
 
 Host-run and containerized services use the **same ports**, so the two modes can't run the same service at the
-same time. That's why the containers go into an opt-in profile (decision D2).
+same time. That's why the containers are opt-in, in a separate Compose file (decision D2).
 
 ### 2.3 Environment variables
 
@@ -244,7 +244,7 @@ Points to watch:
 | C4 | **Apple Silicon (arm64) development, amd64 CI/servers** | Cross-building with QEMU runs Gradle under emulation, which is slow and sometimes fragile | The builder stage runs on the **build platform** (`--platform=$BUILDPLATFORM`): bytecode doesn't depend on the CPU, so the jar is built once natively, and only the runtime stage is per target platform. Every infrastructure image and `eclipse-temurin:27-jre` exist for arm64 and amd64 |
 | C5 | **Netty native transport** in the gateway is glibc-based | On musl (Alpine) it falls back to NIO or needs extra libraries | Use the glibc (Ubuntu) Temurin JRE, not `-alpine` (D3) |
 | C6 | **Runtime image has no `curl`/`wget`** (`eclipse-temurin:27-jre`, Ubuntu 26.04: checked) | Usual HTTP healthchecks don't work | Use a `bash` `/dev/tcp` probe of the readiness endpoint. `bash` is in the image, and installing `curl` would only add attack surface (D9) |
-| C7 | **Same ports in both modes** | A containerized service and its host-run twin can't both run | Containers are opt-in (Compose profile) and replace their host counterparts (D2) |
+| C7 | **Same ports in both modes** | A containerized service and its host-run twin can't both run | Containers are opt-in (`compose.app.yml`) and replace their host counterparts (D2) |
 | C8 | **Startup ordering** (`postgres-init` must finish first; order/product need user-service only lazily) | Flyway/login failures on a fresh volume | `depends_on` with `service_completed_successfully` for `postgres-init`. No hard dependency on user-service: JWKS is fetched on the first authenticated request |
 | C9 | **Shutdown:** Docker's default stop timeout (10s) is shorter than the 30s graceful shutdown phase | In-flight requests are killed with SIGKILL | `stop_grace_period: 40s`, an exec-form `ENTRYPOINT` so the JVM receives SIGTERM, and `init: true` to reap child processes (D10) |
 | C10 | **Container memory** | The JVM sizes its heap from the container limit; without a limit it may assume the whole Docker VM | Set `mem_limit` per service and `-XX:MaxRAMPercentage=75` (D10) |
@@ -262,13 +262,13 @@ Points to watch:
 flowchart LR
     dev["Developer / http/*.http"] -- ":8080" --> gw
     subgraph net["Compose network 'default'"]
-        subgraph apps["profile: apps (opt-in)"]
+        subgraph apps["compose.app.yml (opt-in)"]
             gw["api-gateway"]
             us["user-service"]
             os["order-service"]
             ps["product-service"]
         end
-        subgraph infra["no profile (unchanged, always started)"]
+        subgraph infra["docker-compose.yml (unchanged, always started)"]
             pg[("postgres")]
             init["postgres-init"]
             col["otel-collector"]
@@ -286,16 +286,20 @@ flowchart LR
     col --> tempo & prom & loki
 ```
 
-Two ways of working, both supported:
+Ways of working (`APP=-f docker-compose.yml -f compose.app.yml`):
 
 | Mode | Command | Services run |
 |---|---|---|
-| **Host (unchanged, default)** | `docker compose up -d`, then `./gradlew :services:<name>:bootRun` | on the host, as today |
-| **Containers** | `docker compose --profile apps up -d --build` | in Compose, next to the infrastructure |
-| **Mixed** (e.g. debug one service on the host) | `docker compose --profile apps up -d`, `docker compose stop order-service`, start it with `bootRun`, and point the gateway to the host: `ORDER_SERVICE_URL=http://host.docker.internal:8082` | all but one in containers |
+| **Host (unchanged, default)** | `docker compose up -d`, then `./gradlew :services:<name>:bootRun` | on the host, as before |
+| **Containers** | `docker compose $APP up -d --build` | in Compose, next to the infrastructure |
+| **Mixed** (e.g. debug one service on the host) | `docker compose $APP up -d`, then `docker compose $APP stop order-service api-gateway` and `bootRun` both on the host | the gateway and the debugged service on the host, the others in containers |
 
-Nothing changes for the host mode: the services in the `apps` profile don't start without `--profile apps`, and
-none of the existing services or files changes behaviour.
+In the mixed mode the host-run gateway reaches the containers through their published ports (`localhost:8081`, ...),
+and the host-run service reaches Postgres and the Collector the same way. Containers never call back to the host
+(no `host.docker.internal`): inside Compose every address is a service name.
+
+Nothing changes for the host mode: `docker-compose.yml` is untouched, and the services start only when
+`compose.app.yml` is named.
 
 ### 4.2 Image (one Dockerfile for all four services)
 
@@ -369,65 +373,72 @@ dependencies 62 MB, OTel agent 27 MB, application (classes and `libs/common`) 61
 takes about 10 s and, with the build cache, changes only the application layer. The JVM stops on SIGTERM within a second (exit 143). One
 thing to know: when the Collector is unreachable, the agent's final export makes the stop end with exit 137 instead.
 
-### 4.3 Compose additions (profile `apps`)
+### 4.3 Compose additions (`compose.app.yml`)
 
-Sketch of one service; the others follow the same pattern. Shared settings go into an `x-app` YAML anchor.
+Implemented in step 4. `compose.app.yml` adds the four services on top of `docker-compose.yml`, which stays unchanged.
 
-```yaml
-x-app: &app
-  profiles: [ apps ]
-  init: true
-  read_only: true
-  tmpfs: [ /tmp ]
-  stop_grace_period: 40s
-  restart: unless-stopped
-  environment: &app-env
-    OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-    APP_ENVIRONMENT: local
-  depends_on: &app-deps
-    otel-collector:
-      condition: service_started
-
-services:
-  order-service:
-    <<: *app
-    build: { context: ., args: { SERVICE: order-service } }
-    image: observability/order-service:local
-    environment:
-      <<: *app-env
-      DB_HOST: postgres
-      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}
-      USER_SERVICE_JWKS_URI: http://user-service:8081/.well-known/jwks.json
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-    ports: [ "127.0.0.1:8082:8082" ]
-    mem_limit: 768m
-    depends_on:
-      <<: *app-deps
-      postgres-init:
-        condition: service_completed_successfully
-    healthcheck:
-      test: [ "CMD", "bash", "-c",
-              "exec 3<>/dev/tcp/127.0.0.1/8082 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
-      interval: 10s
-      timeout: 3s
-      start_period: 60s
-      retries: 3
+```bash
+docker compose -f docker-compose.yml -f compose.app.yml up -d --build   # build from source and start everything
+docker compose -f docker-compose.yml -f compose.app.yml down            # stop everything; named volumes stay
 ```
 
-| Service | Extra environment | `depends_on` | Host port | `mem_limit` |
-|---|---|---|---|---|
-| user-service | `DB_HOST=postgres`, `USER_DB_PASSWORD`, optional `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` | `postgres-init` completed | `127.0.0.1:8081` | 512m |
-| order-service | `DB_HOST=postgres`, `ORDER_DB_PASSWORD`, `USER_SERVICE_JWKS_URI`, `ANTHROPIC_API_KEY` | `postgres-init` completed | `127.0.0.1:8082` | 768m (Spring AI) |
-| product-service | `DB_HOST=postgres`, `PRODUCT_DB_PASSWORD`, `USER_SERVICE_JWKS_URI` | `postgres-init` completed | `127.0.0.1:8083` | 512m |
-| api-gateway | `USER_SERVICE_URL`, `ORDER_SERVICE_URL`, `PRODUCT_SERVICE_URL` (`http://<service>:<port>`) | the three services `service_healthy` | `8080` | 384m |
+`COMPOSE_FILE=docker-compose.yml:compose.app.yml` in `.env` makes plain `docker compose ...` include both files.
 
-Everything not listed keeps its default, so behaviour matches a host run: same ports inside the containers, the
-same `JWT_ISSUER`/`JWT_AUDIENCE`, the same `deployment.environment.name=local`. Tokens issued by a containerized
-user-service and by a host-run one look the same, except for the signing key.
+**Images.** Each service has `build` (the root `Dockerfile`, `SERVICE=<name>`) and
+`image: ${<SERVICE>_IMAGE:-observability/<service>:local}` (`USER_SERVICE_IMAGE`, `ORDER_SERVICE_IMAGE`,
+`PRODUCT_SERVICE_IMAGE`, `API_GATEWAY_IMAGE`):
+
+- Local: `up --build` builds and tags `observability/<service>:local`.
+- Supplied: set the variable to an immutable reference (`registry/name@sha256:...`) and use `up --no-build`. Compose
+  pulls the image when it isn't present (checked with a local registry and a digest reference: pulled, not built,
+  healthy). Never combine a digest reference with `--build`: Compose would try to tag a local build with it.
+
+**Addresses are service names, hard-coded:** `DB_HOST=postgres`, `DB_PORT=5432`,
+`USER_SERVICE_JWKS_URI=http://user-service:8081/...`, the gateway's `*_SERVICE_URL=http://<service>:<port>` and
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318`. They are not read from `.env`, because `.env` holds the
+host-run values (`DB_HOST=localhost`, ...).
+
+**Passed through only when set** in the shell or `.env` (Compose's valueless `VAR:` entries): `JWT_ISSUER`,
+`JWT_AUDIENCE`, `APP_ENVIRONMENT`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER(_ARG)`, user-service's
+`JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY`, and order-service's `ANTHROPIC_API_KEY` and `ASSISTANT_*`. An unset variable isn't
+passed at all, so the application default applies. An empty one would replace the default with "". The database
+passwords use the same `${<SERVICE>_DB_PASSWORD:-<role>}` as `postgres-init`. `JAVA_TOOL_OPTIONS` is deliberately not
+passed through: a value meant for host runs would replace the image's memory settings.
+
+| Service | Host port | `depends_on` | `mem_limit` |
+|---|---|---|---|
+| user-service | `127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}` | `postgres-init` completed, `otel-collector` started | 512m |
+| order-service | `127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}` | same | 768m (Spring AI) |
+| product-service | `127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}` | same | 512m |
+| api-gateway | `${API_GATEWAY_HTTP_PORT:-8080}` (all interfaces) | the three services healthy, `otel-collector` started | 384m |
+
+All four share an `x-app` anchor:
+- `init: true` and `stop_grace_period: 40s`;
+- `read_only: true` with `tmpfs: /tmp:exec` (Netty loads its native transport from `/tmp`);
+- `restart: on-failure`, which restarts after `ExitOnOutOfMemoryError` but doesn't bring the services back when Docker
+  restarts;
+- a readiness healthcheck over bash `/dev/tcp`, every 10 s, with a 90 s start period and checks every 2 s while
+  starting.
+
+Container ports stay the defaults; the `*_HTTP_PORT` variables change only the published host port.
+
+Verified (2026-12-11), in both modes, with the same smoke test through the gateway:
+- the flow passes: register, log in, `users/me`, six orders (also proves JWKS over `user-service:8081`), order list,
+  public products, 401 without a token;
+- `target_info` and HTTP metrics for all four jobs in Prometheus, `orders_created_total` for order-service;
+- all four `service_name`s in Loki and Tempo; no `ServiceDown` alert.
+
+In containers additionally:
+- all four were healthy 37 s after `up` (cached images);
+- they run as UID 10001 under `docker-init`;
+- `docker compose stop` took 4 s, every service exiting with 143 (SIGTERM, no SIGKILL).
+
+Plain `docker compose up -d` still starts exactly the infrastructure.
 
 ### 4.4 What stays exactly as it is
 
-- `docker compose up -d` (no profile) starts the same infrastructure as today, nothing more.
+- `docker compose up -d` (without `compose.app.yml`) starts the same infrastructure as before, nothing more;
+  `docker-compose.yml`, its services, volumes and monitoring configuration are unchanged.
 - `bootRun`, every `application.yaml` and their defaults. `deploy/otel/agent.properties` lost its two
   environment-specific lines in step 3, but they equal the agent's and the Collector's defaults, so `bootRun` sends
   the same telemetry.
@@ -444,7 +455,7 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | # | Decision | Rationale | Alternatives |
 |---|---|---|---|
 | D1 | **Containerize the four services; keep the infrastructure definitions as they are** | They already work and are versioned; only the services are missing | Rewrite the stack (e.g. Helm/k8s) now: out of scope |
-| D2 | **Same `docker-compose.yml`, services in an opt-in `apps` profile** | `docker compose up -d` is unchanged; one file shows the whole system; profiles are built into Compose | Separate `compose.apps.yaml` with `include`/`-f`: more commands to remember, but a fine fallback if the file gets too long |
+| D2 | **Services in a separate `compose.app.yml`, layered on `docker-compose.yml` with `-f` (or `COMPOSE_FILE`)** (implemented; originally planned as an `apps` profile in `docker-compose.yml`) | `docker-compose.yml` stays byte-for-byte unchanged and infrastructure-only; everything about running the services is in one file; the infrastructure file can't start the services by accident | An `apps` profile in `docker-compose.yml`: shorter command (`--profile apps`), but mixes both concerns in one file; `docker-compose.override.yml`: loaded automatically, which would break the infrastructure-only default |
 | D3 | **Base image `eclipse-temurin:27-jre`** (Ubuntu, glibc), not Alpine or distroless | JDK 27 is available for arm64 and amd64; glibc for Netty's native transport; `bash` for healthchecks. A custom `jlink` runtime can come later | `27-jre-alpine` (musl, Netty caveat); distroless Java (images trail JDK releases and have no shell for healthchecks); Paketo buildpacks via `bootBuildImage` (less control over the agent, JDK 27 support uncertain); Jib (new plugin, needs approval) |
 | D4 | **Multi-stage Dockerfile, builder on JDK 27 (Gradle and toolchain; JDK 21 until C1 was fixed), on `$BUILDPLATFORM`; a second path takes prebuilt artifacts (`ARTIFACTS=prebuilt` + `--build-context`) and shares the rest** (implemented) | One JDK for everything; no toolchain download needed (C2); native-speed builds for any target platform. CI that already ran `./gradlew build` can reuse its jar instead of compiling twice | Only build on the host and `COPY` the jar (the image is no longer reproducible from source alone); two Dockerfiles (the runtime part would drift); Gradle on JDK 21 with a JDK 27 toolchain (needed before Gradle 9.8; a second JDK to maintain) |
 | D5 | **Bake the OTel agent and `agent.properties` into the image; the Gradle task `dockerArtifacts` copies the agent from the `otelAgent` configuration, next to `app.jar`** (implemented) | One place for the agent version (root `build.gradle`); the same telemetry as `bootRun`; the endpoint is overridden by env | Download the agent in the Dockerfile (second copy of the version, needs a checksum); `JAVA_TOOL_OPTIONS` agent mounted from the host (image no longer self-contained) |
@@ -476,14 +487,10 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
 3. **Done: `Dockerfile`** as in 4.2. Verified: all four services build; user-service runs against Compose Postgres
    with `--read-only --tmpfs /tmp` and the agent attached; the gateway runs; both paths give identical jars; an amd64
    build on the arm64 machine runs.
-4. **Compose `apps` profile** as in 4.3. Verify:
-   - `docker compose up -d` starts exactly the same services as before;
-   - `docker compose --profile apps up -d --build` gets all four healthy;
-   - `http/*.http` runs green in both environments; the `ServiceDown` alert stays inactive; traces, metrics and logs
-     of all four services appear in Grafana with the right `service_name`;
-   - `docker compose stop` shuts down within the grace period, without SIGKILL.
-5. **Docs:** README (Quick start "run everything in containers", the variables in 2.3), root AGENTS.md (commands, the
-   `apps` profile, the rule that `OTEL_SERVICE_NAME` = Gradle project name), `http/README.md`.
+4. **Done: `compose.app.yml`** as in 4.3 (a separate file instead of the planned profile, D2). Verified in both modes,
+   see 4.3. The smoke test used curl through the gateway rather than every request in `http/*.http`.
+5. **Done: docs:** README (Quick start option "everything in containers"), root AGENTS.md (commands,
+   `compose.app.yml` rules), `.env.example` (`COMPOSE_FILE`, image variables).
 6. **Optional follow-ups:** CI image build and push for both architectures;
    cAdvisor for container metrics (PLAN.md item 6); Class Data Sharing / AOT cache to shorten startup; a `jlink`
    runtime to shrink the image; reproducible layer digests. The files are reproducible, but a build without cache
