@@ -102,6 +102,15 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
 - The script redacts obvious secrets (API keys, tokens, private keys), but it is a safety net: never paste secrets
   into prompts. Commit `prompts/` changes together with the work they produced.
 
+## Git workflow
+
+- Commit messages and PR descriptions link to their prompts (see "Prompt log" above).
+- **After merging a PR, delete branches without asking**: the PR's branch and every other branch already merged into
+  `main`, locally and on `origin`. Switch to `main` and pull first (stash uncommitted work around the switch), delete
+  with `git branch -d` (it refuses unmerged branches, so unmerged work is never lost), run
+  `git push origin --delete <branch>` for those still on GitHub, then `git fetch --prune`. Never delete an unmerged
+  branch this way.
+
 ## Architecture
 
 Modules (root `build.gradle` applies the shared Java/Lombok/test config; `services/*` get the Boot plugin, `libs/*` are
