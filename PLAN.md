@@ -1,92 +1,236 @@
-# PLAN.md
+# Observability & Reliability Roadmap
 
-Roadmap for turning this sample into an industry-grade observability solution.
+## Objective
 
-## Current state
+Evolve the Spring Boot microservices application into a production-oriented, cloud-native system demonstrating
+observability, reliability, scalability, security, and automated operations.
 
-- Telemetry: vendor-neutral OpenTelemetry (API in code, Java agent SDK) → OTLP → OpenTelemetry Collector
-- Metrics: Collector → Prometheus (OTLP receiver); custom order/user meters via the OTel metrics API
-- Traces: Collector → Tempo (100% sampling)
-- Logs: OTLP → Collector → Loki (7-day retention), `trace_id`/`requestId` correlation
-- Dashboards: Grafana (orders dashboard), provisioned
-- Alerts: Prometheus rules → Alertmanager (receiver intentionally empty)
+## Current State
 
-## Next 10 things to implement
+- OpenTelemetry Java agent and API-based instrumentation.
+- OpenTelemetry Collector for centralized telemetry processing.
+- Prometheus for metrics.
+- Tempo for distributed tracing.
+- Loki for centralized logging.
+- Grafana with provisioned order dashboards.
+- Prometheus alerting rules and Alertmanager.
+- Docker Compose for local infrastructure.
 
-### 1. SLOs, SLIs and error-budget burn-rate alerts
+## Engineering Principles
 
-Define SLIs (availability, p95/p99 latency, order success rate) per service. Add recording rules and multi-window,
-multi-burn-rate alerts (e.g. 14.4x over 1h/5m, 6x over 6h/30m) following the Google SRE workbook. Replace
-threshold-only alerts with budget-based ones. Consider Sloth or Pyrra to generate rules and an SLO dashboard.
+- Prefer OpenTelemetry and vendor-neutral instrumentation.
+- Treat infrastructure and observability configurations as code.
+- Measure user impact rather than infrastructure health alone.
+- Validate every capability through automated tests.
+- Introduce architectural complexity only when justified.
+- Consider security, reliability, performance, and cost throughout implementation.
 
-### 2. Real alert routing, escalation and runbooks
+---
 
-Configure Alertmanager receivers (Slack, PagerDuty/Opsgenie, email) with severity-based routing, grouping, inhibition
-(e.g. `ServiceDown` suppresses downstream latency alerts), and silences. Add `runbook_url` and `dashboard_url`
-annotations to every alert and write a `docs/runbooks/` page per alert. Add `promtool check rules` and
-`amtool check-config` to CI.
+## Phase 1 — Engineering Foundation
 
-### 3. Exemplars: metrics → traces linking
+### 1. Application Containerization
 
-Enable Prometheus exemplar storage and exemplar emission from OTel histograms so latency panels link straight
-to the offending Tempo trace. Configure Grafana data source `exemplarTraceIdDestinations`. Complete the
-metrics ↔ traces ↔ logs triangle (Tempo → Loki and Loki → Tempo derived fields already partly exist; verify and test).
+- Containerize each microservice and API gateway independently.
+- Use optimized, multi-stage, non-root container images.
+- Configure health checks, graceful shutdown, JVM resource awareness, and externalized configuration.
+- Integrate application containers with the existing Docker Compose stack.
 
-### 4. Tempo metrics-generator: service graph and RED metrics from traces
+**Done when:** The complete system starts reproducibly without host-installed Java or Gradle.
 
-Enable Tempo's metrics-generator (`service-graphs`, `span-metrics`) with remote write to Prometheus. Gives a
-service map, per-operation rate/error/duration, and a gateway → user/order dependency view with no code changes.
-Add a Grafana service-graph dashboard and alerts on edge error rate.
+### 2. CI and Observability as Code
 
-### 5. Harden the OpenTelemetry Collector pipeline
+- Implement reusable GitHub Actions workflows.
+- Automate builds, tests, image creation, and security scanning.
+- Validate Prometheus rules, Alertmanager, Collector, Loki, Tempo, and dashboard configurations.
+- Provide Makefile or Gradle commands for common development operations.
 
-The Collector already fronts all three signals (`deploy/otel/collector.yaml`) with `memory_limiter`/`batch`. Add
-`service.version` and other resource attributes, PII/secret redaction, tail-based sampling (keep 100% of errors and
-slow traces, sample the rest) so the head sampling rate can drop from 1.0 without losing important traces, a retry/
-sending queue per exporter, and run it as an agent + gateway tier.
+**Done when:** Invalid application or infrastructure changes cannot pass CI.
 
-### 6. Standard dashboards per layer (RED / USE / JVM / DB)
+### 3. Telemetry Standardization
 
-Add provisioned dashboards beyond orders: service RED overview (rate/errors/duration) with variables for service and
-environment, JVM (heap, GC, threads, HikariCP pool), Postgres (via `postgres_exporter`: connections, locks, slow
-queries, replication), host/container (cAdvisor or node_exporter), Resilience4j (circuit-breaker state, retries),
-and a Loki log-volume/error-rate dashboard. Keep them as code in `deploy/grafana/dashboards` with a JSON lint step.
+- Standardize OpenTelemetry semantic conventions and resource attributes.
+- Define service name, version, environment, and instance identity.
+- Establish metric naming, histogram buckets, structured logging, and attribute conventions.
+- Prevent sensitive information exposure and unbounded metric cardinality.
+- Document and test telemetry contracts.
 
-### 7. Synthetic monitoring and black-box probing
+**Done when:** All services emit consistent, identifiable, and queryable telemetry.
 
-Add Prometheus `blackbox_exporter` (or Grafana k6 scheduled runs) that exercises the user journey
-register → login → create order through the gateway on a schedule. Alert on probe failure, TLS expiry and latency
-from the user's perspective. Detects outages that internal metrics miss, and provides a steady traffic baseline.
-Pair with a k6 load-test script to validate SLOs and alerts under load.
+---
 
-### 8. Continuous profiling (Pyroscope) and runtime diagnostics
+## Phase 2 — Trustworthy Observability
 
-Add Grafana Pyroscope with the Java agent (or Alloy `pyroscope.java`, if Alloy is reintroduced) for CPU, allocation and
-lock profiles, and link
-profiles to spans (span profiles) in Grafana. Complements the fourth pillar of observability, and shortens
-investigation of the "slow but no error" class of incidents. Add JFR-on-alert capture as a stretch goal.
+### 4. Collector Reliability
 
-### 9. Long-term storage, HA and retention policy
+- Configure memory limits, batching, exporter timeouts, retries, and sending queues.
+- Introduce persistent queues where supported and justified.
+- Validate behavior during backend outages and Collector restarts.
+- Establish telemetry-loss and resource-consumption baselines.
 
-Move from single-node, short-retention defaults to production topology: Prometheus remote-write to Mimir or Thanos
-(object storage via MinIO locally), Loki and Tempo with S3-compatible backends, per-signal retention and
-downsampling, and Prometheus/Alertmanager running as HA pairs. Add backup/restore of Grafana state and a capacity
-and cardinality plan (series limits, label allow-lists, `metric_relabel_configs` to drop high-cardinality labels).
+**Done when:** Temporary backend failures produce controlled degradation and measurable telemetry loss.
 
-### 10. Observability as code, CI validation and self-monitoring
+### 5. Observability Self-Monitoring
 
-Treat the whole stack as versioned, tested code: CI checks for Prometheus rules (`promtool test rules` with unit
-tests for each alert), dashboard JSON schema, Collector/Loki/Tempo config validation, and a contract test that fails
-if a metric referenced by alerts/dashboards is renamed (the coupling documented in CLAUDE.md). Add
-meta-monitoring: dead-man's-switch (`Watchdog`) alert, alerts on Prometheus/Loki/Tempo/Collector health (scrape
-failures, `otelcol_exporter_send_failed_*`, WAL/ingestion lag), and Grafana auth (SSO/RBAC, no anonymous access)
-with audit logging. Add a `Makefile`/Gradle task to bring up the stack, generate traffic and run the validations.
+- Monitor Prometheus, Collector, Loki, Tempo, Grafana, and Alertmanager.
+- Monitor ingestion failures, dropped telemetry, queue saturation, and storage health.
+- Introduce an externally monitored Watchdog alert.
+- Create an observability infrastructure health dashboard.
 
-## Suggested ordering
+**Done when:** Observability pipeline failures are independently detectable.
 
-| Phase                      | Items                 | Why                                            |
-|----------------------------|-----------------------|------------------------------------------------|
-| 1: Make alerts trustworthy | 1, 2, 10 (rule tests) | Alerts that page the right person with context |
-| 2: Connect the signals     | 3, 4, 5               | Faster root-cause from symptom to trace to log |
-| 3: Broaden coverage        | 6, 7, 8               | Dashboards, user-perspective checks, profiling |
-| 4: Production-harden       | 9, 10 (remaining)     | Durability, scale, security, self-monitoring   |
+### 6. Standard Operational Dashboards
+
+Provision dashboards for:
+
+- Service RED metrics: rate, errors, duration.
+- Infrastructure USE metrics: utilization, saturation, errors.
+- JVM, garbage collection, threads, and connection pools.
+- PostgreSQL connections, transactions, locks, and query performance.
+- Gateway traffic and upstream dependencies.
+- Business metrics and structured log analysis.
+
+**Done when:** Operators can establish normal application behavior and identify abnormal resource consumption.
+
+---
+
+## Phase 3 — Service Reliability
+
+### 7. Synthetic Monitoring
+
+- Add Blackbox Exporter for endpoint availability and network-level probes.
+- Add scheduled k6 scenarios for registration, authentication, and order creation.
+- Use isolated synthetic accounts and test data.
+- Monitor journey success and latency.
+
+**Done when:** User-facing outages can be detected independently of real user traffic.
+
+### 8. SLIs, SLOs and Error Budgets
+
+- Define user-facing availability, latency, and business success SLIs.
+- Establish documented 30-day reliability objectives.
+- Implement recording rules and error-budget calculations.
+- Create SLO dashboards and multi-window burn-rate alerts.
+- Handle low-traffic services and missing telemetry explicitly.
+
+**Done when:** Reliability objectives and remaining error budgets are measurable.
+
+### 9. Actionable Alerting and Incident Response
+
+- Configure severity-based routing, grouping, inhibition, and escalation.
+- Integrate Slack, email, or an incident management provider.
+- Associate alerts with dashboards and operational runbooks.
+- Retain resource and telemetry health alerts alongside SLO alerts.
+- Automate rule tests and alert delivery verification.
+
+**Done when:** Actionable alerts reach the appropriate receiver with sufficient diagnostic context.
+
+---
+
+## Phase 4 — Distributed Diagnostics and Resilience
+
+### 10. Cross-Signal Correlation
+
+- Enable metric exemplars and metric-to-trace navigation.
+- Configure trace-to-log and log-to-trace navigation.
+- Correlate service identity, trace IDs, request IDs, and deployment versions.
+- Verify context propagation across service boundaries.
+
+**Done when:** A single failing request can be investigated across metrics, traces, and logs.
+
+### 11. Distributed Dependency Observability
+
+- Generate span metrics and service graphs.
+- Monitor inter-service request rates, errors, and latency.
+- Visualize gateway, service, and database dependencies where supported.
+- Avoid duplicate or sampling-biased metrics.
+
+**Done when:** Slow or failing downstream dependencies can be isolated from the service map.
+
+### 12. Application Resilience
+
+- Implement appropriate timeouts, bounded retries, circuit breakers, and bulkheads.
+- Protect thread pools and database connection pools from saturation.
+- Instrument resilience mechanisms and degraded responses.
+- Verify retry behavior and business operation idempotency.
+
+**Done when:** Dependency failures do not unnecessarily cascade across services.
+
+---
+
+## Phase 5 — Production Readiness
+
+### 13. Performance and Failure Testing
+
+- Implement k6 smoke, load, stress, spike, and soak tests.
+- Establish throughput, latency, and resource-consumption baselines.
+- Introduce controlled dependency failures in isolated test environments.
+- Validate SLO violations, alert delivery, and recovery behavior.
+- Detect performance regressions through CI.
+
+**Done when:** Application capacity and failure behavior are documented and reproducible.
+
+### 14. Intelligent Telemetry Sampling
+
+- Introduce tail-based trace sampling.
+- Prioritize errors, slow traces, and critical business operations.
+- Generate representative RED metrics before biased sampling.
+- Establish telemetry volume, sampling effectiveness, and resource budgets.
+
+**Done when:** Trace volume is controlled without unnecessarily sacrificing diagnostic visibility.
+
+### 15. Kubernetes Deployment and Security Hardening
+
+- Deploy using declarative manifests or Helm.
+- Implement resource requests, limits, probes, autoscaling, and disruption budgets.
+- Configure Collector agent and gateway deployment patterns.
+- Secure internal telemetry endpoints using authentication, TLS, and network policies.
+- Configure Grafana authentication, role-based access, and secret management.
+
+**Done when:** The application can be deployed, scaled, upgraded, and operated securely on Kubernetes.
+
+### 16. High Availability, Storage and Disaster Recovery
+
+- Define availability, retention, capacity, RPO, and RTO requirements.
+- Evaluate Mimir or Thanos for long-term metric storage.
+- Configure object storage for Loki and Tempo.
+- Introduce HA for critical components where justified.
+- Validate backup, restoration, failover, and cardinality limits.
+
+**Done when:** Recovery objectives and telemetry durability are demonstrated through tests.
+
+---
+
+## Phase 6 — Advanced Operational Maturity
+
+### 17. Continuous Profiling and Runtime Diagnostics
+
+- Integrate Pyroscope for CPU, memory allocation, and lock profiling.
+- Correlate profiles with distributed traces where supported.
+- Evaluate Java Flight Recorder for deeper runtime diagnostics.
+- Measure profiling overhead.
+
+**Done when:** CPU-intensive and allocation-heavy operations can be diagnosed through profiling.
+
+### 18. Operational Automation and AI-Assisted Diagnostics
+
+- Correlate incidents with deployment and configuration changes.
+- Automate collection of relevant diagnostic evidence.
+- Generate advisory incident summaries using AI.
+- Introduce runbook automation with appropriate approval boundaries.
+- Document incident timelines and postmortems.
+
+**Done when:** Operational automation reduces investigation effort without compromising security or human oversight.
+
+---
+
+## Definition of Done
+
+Every implementation milestone must include:
+
+- Version-controlled implementation and configuration.
+- Relevant automated tests and CI validation.
+- Documentation and architectural decisions.
+- Operational verification and measurable outcomes.
+- Security and resource-consumption considerations.
+- Failure and recovery verification where applicable.
