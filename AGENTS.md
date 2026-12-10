@@ -29,7 +29,8 @@ docker build --build-arg SERVICE=user-service -t observability/user-service:loca
 
 There is no linter/formatter configured.
 
-Toolchain is JDK 27 and `options.release = 27` (set once in the root `build.gradle`). Stack: Spring Boot 4.2 (Spring
+JDK 27 is the only JDK: it runs Gradle (wrapper 9.9.4; Gradle runs on 27 since 9.8), is the toolchain, and
+`options.release = 27` (set once in the root `build.gradle`); the Docker builder and runtime use it too. Stack: Spring Boot 4.2 (Spring
 Framework 7.1, Jackson 3 — `tools.jackson.*`, annotations stay `com.fasterxml.jackson.annotation`), Spring Cloud
 2026.0 (Gateway 5.1, routes under `spring.cloud.gateway.server.webflux.*`), Spring AI 2.1 BOM imported (add
 `org.springframework.ai:*` starters without versions). Boot 4 is modular: Flyway needs `spring-boot-starter-flyway`
