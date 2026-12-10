@@ -79,6 +79,18 @@ management:
       probes:
         enabled: true
       show-details: when-authorized
+      # Probe groups (Kubernetes liveness/readiness/startup probes and the Compose healthcheck use them):
+      # - liveness: the process only. Never an external system: a database or Collector outage must not get every
+      #   instance restarted, since a restart doesn't fix it.
+      # - readiness: the process plus the service's own database (database-per-service): without it no API request
+      #   can succeed, so the instance should get no traffic until it is back. The JWKS fetch from user-service and
+      #   (order) the payment circuit breaker stay out: those are partial failures the service handles itself.
+      # Spring fails startup if an included contributor doesn't exist (validate-group-membership).
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
 
 logging:
   structured:

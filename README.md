@@ -285,6 +285,13 @@ USER_SERVICE_IMAGE=registry.example.com/user-service@sha256:<digest> \
   docker compose -f docker-compose.yml -f compose.app.yml up -d --no-build
 ```
 
+To wait until everything is actually ready, add `--wait`. It returns once every health check passes (the services'
+readiness includes their database) and fails instead of hanging:
+
+```bash
+docker compose -f docker-compose.yml -f compose.app.yml up -d --build --wait --wait-timeout 300
+```
+
 The services use the same ports as `bootRun`, so stop the host-run ones first (or stop single containers and run
 those services on the host). Put `COMPOSE_FILE=docker-compose.yml:compose.app.yml` in `.env` to drop the `-f` flags.
 Inside Compose the services reach Postgres, each other and the Collector by service name. The variables in
