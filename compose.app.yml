@@ -1,0 +1,154 @@
+# The four services as containers, on top of the infrastructure in docker-compose.yml. Opt-in: without this file,
+# `docker compose up -d` starts the infrastructure only, and the services run on the host with bootRun.
+#
+#   docker compose -f docker-compose.yml -f compose.app.yml up -d --build   # build the images from source, start all
+#   docker compose -f docker-compose.yml -f compose.app.yml down            # stop all (volumes are kept)
+#
+# Set COMPOSE_FILE=docker-compose.yml:compose.app.yml in .env to make plain `docker compose ...` include this file.
+#
+# Images: by default each service is built from the root Dockerfile and tagged observability/<service>:local. To run
+# an image built elsewhere, set <SERVICE>_IMAGE to an immutable reference (registry/name@sha256:...) and start with
+# `--no-build`; Compose then pulls that image instead of building:
+#   USER_SERVICE_IMAGE=registry.example.com/user-service@sha256:<digest> \
+#     docker compose -f docker-compose.yml -f compose.app.yml up -d --no-build
+#
+# Addresses are Compose service names (postgres, user-service, otel-collector), hard-coded on purpose: .env holds the
+# host-run values (DB_HOST=localhost, ...), which would be wrong here. Everything else keeps the application's
+# defaults unless it is set in the shell or .env (the valueless entries below pass it through only if it is set).
+# Design and decisions: docs/dockerization.md (section 4.3).
+
+x-app: &app
+  init: true                      # tini as PID 1: forwards SIGTERM to the JVM and reaps child processes
+  read_only: true                 # the services write only to /tmp (docs/dockerization.md, 2.4)
+  tmpfs:
+    - /tmp:exec                   # exec: Netty extracts and loads its native transport library from /tmp
+  stop_grace_period: 40s          # more than Spring's 30s graceful-shutdown phase
+  restart: on-failure             # e.g. after -XX:+ExitOnOutOfMemoryError
+  depends_on: &app-depends-on
+    otel-collector:
+      condition: service_started
+
+# Settings every service passes through from the shell or .env when they are set there.
+x-app-environment: &app-environment
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  JWT_ISSUER:
+  JWT_AUDIENCE:
+  APP_ENVIRONMENT:
+  OTEL_RESOURCE_ATTRIBUTES:
+  OTEL_TRACES_SAMPLER:
+  OTEL_TRACES_SAMPLER_ARG:
+
+# Readiness over bash's /dev/tcp: the runtime image has no curl or wget (docs/dockerization.md, D9).
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 3s
+  start_period: 90s
+  start_interval: 2s
+  retries: 3
+
+services:
+
+  user-service:
+    <<: *app
+    image: ${USER_SERVICE_IMAGE:-observability/user-service:local}
+    build:
+      context: .
+      args:
+        SERVICE: user-service
+    environment:
+      <<: *app-environment
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:-user_service}
+      JWT_PRIVATE_KEY:
+      JWT_PUBLIC_KEY:
+    ports:
+      - "127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}:8081"
+    mem_limit: 512m
+    depends_on:
+      <<: *app-depends-on
+      postgres-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck
+      test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
+
+  order-service:
+    <<: *app
+    image: ${ORDER_SERVICE_IMAGE:-observability/order-service:local}
+    build:
+      context: .
+      args:
+        SERVICE: order-service
+    environment:
+      <<: *app-environment
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}
+      USER_SERVICE_JWKS_URI: http://user-service:8081/.well-known/jwks.json
+      ANTHROPIC_API_KEY:
+      ASSISTANT_MODEL:
+      ASSISTANT_EFFORT:
+      ASSISTANT_CONVERSATION_TTL:
+    ports:
+      - "127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}:8082"
+    mem_limit: 768m               # Spring AI on top of JPA
+    depends_on:
+      <<: *app-depends-on
+      postgres-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck
+      test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8082 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
+
+  product-service:
+    <<: *app
+    image: ${PRODUCT_SERVICE_IMAGE:-observability/product-service:local}
+    build:
+      context: .
+      args:
+        SERVICE: product-service
+    environment:
+      <<: *app-environment
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:-product_service}
+      USER_SERVICE_JWKS_URI: http://user-service:8081/.well-known/jwks.json
+    ports:
+      - "127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}:8083"
+    mem_limit: 512m
+    depends_on:
+      <<: *app-depends-on
+      postgres-init:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck
+      test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8083 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]
+
+  # The only service published on all interfaces, like a host-run gateway.
+  api-gateway:
+    <<: *app
+    image: ${API_GATEWAY_IMAGE:-observability/api-gateway:local}
+    build:
+      context: .
+      args:
+        SERVICE: api-gateway
+    environment:
+      <<: *app-environment
+      USER_SERVICE_URL: http://user-service:8081
+      ORDER_SERVICE_URL: http://order-service:8082
+      PRODUCT_SERVICE_URL: http://product-service:8083
+    ports:
+      - "${API_GATEWAY_HTTP_PORT:-8080}:8080"
+    mem_limit: 384m
+    depends_on:
+      <<: *app-depends-on
+      user-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: [ "CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3" ]

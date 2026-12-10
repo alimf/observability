@@ -37,7 +37,8 @@ and show up in the dashboards.
 docker compose up -d
 ```
 
-**2. Start the services**, each in its own terminal:
+**2. Start the services**, each in its own terminal (or, instead, run everything in containers, see
+[Container images](#container-images)):
 
 ```bash
 ./gradlew :services:user-service:bootRun    # http://localhost:8081
@@ -266,7 +267,25 @@ apply to every service started from that shell. Never commit `.env`, keys or oth
 
 ## Container images
 
-One `Dockerfile` builds any service. Compose doesn't run the images yet; see `docs/dockerization.md` for the plan.
+One `Dockerfile` builds any service, and `compose.app.yml` runs all four in Compose next to the infrastructure.
+Plain `docker compose up -d` still starts the infrastructure only. Details: `docs/dockerization.md`.
+
+```bash
+# Everything in containers: build the images from source and start infrastructure + services
+docker compose -f docker-compose.yml -f compose.app.yml up -d --build
+docker compose -f docker-compose.yml -f compose.app.yml down        # stop; data volumes are kept
+
+# Use an image built elsewhere: an immutable reference per service, no local build
+USER_SERVICE_IMAGE=registry.example.com/user-service@sha256:<digest> \
+  docker compose -f docker-compose.yml -f compose.app.yml up -d --no-build
+```
+
+The services use the same ports as `bootRun`, so stop the host-run ones first (or stop single containers and run
+those services on the host). Put `COMPOSE_FILE=docker-compose.yml:compose.app.yml` in `.env` to drop the `-f` flags.
+Inside Compose the services reach Postgres, each other and the Collector by service name. The variables in
+[Configuration](#configuration) that aren't addresses (JWT, assistant, sampling, passwords) apply to them too.
+
+Single images:
 
 ```bash
 # Build from source (Gradle runs inside the build; nothing needed on the host but Docker)

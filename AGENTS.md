@@ -14,12 +14,13 @@ circuit-breaker trips actually happen. See README.md for the architecture diagra
 ## Commands
 
 ```bash
-docker compose up -d                 # Postgres, OTel Collector, Prometheus, Alertmanager, Tempo, Loki, Grafana (services are NOT in compose)
+docker compose up -d                 # Postgres, OTel Collector, Prometheus, Alertmanager, Tempo, Loki, Grafana (infrastructure only)
 ./gradlew :services:user-service:bootRun    # :8081 (needs Postgres from compose)
 ./gradlew :services:order-service:bootRun   # :8082 (needs Postgres; fetches JWKS from user-service lazily)
 ./gradlew :services:product-service:bootRun # :8083 (needs Postgres; product catalogue, OpenAPI at /swagger-ui.html)
 ./gradlew :services:api-gateway:bootRun     # :8080
 docker build --build-arg SERVICE=user-service -t observability/user-service:local .   # container image (Dockerfile)
+docker compose -f docker-compose.yml -f compose.app.yml up -d --build   # everything in containers (instead of bootRun)
 ./gradlew build                      # compile + test everything
 ./gradlew test                       # all tests; in-memory H2, no compose services needed (product-service's
                                      # PostgreSQL Testcontainers tests run when Docker is up, else they're skipped)
@@ -67,7 +68,7 @@ files, never the `CLAUDE.md` stubs that import them.
   contracts for User, Product, Inventory and Order. Read it before adding a service, an inter-service call, or an
   endpoint.
 - `docs/dockerization.md` (*Proposed*): current build/runtime requirements and the plan for containerizing the
-  services (opt-in Compose `apps` profile, host `bootRun` workflow unchanged). Read it before adding a Dockerfile or
+  services (opt-in `compose.app.yml`, host `bootRun` workflow unchanged). Read it before adding a Dockerfile or
   touching container configuration.
 - `docs/adr/`: Architecture Decision Records. Follow accepted ADRs. A change that contradicts one needs a new,
   superseding ADR in the same change (see `docs/adr/README.md`). ADRs marked *Proposed* are the default plan but
@@ -143,6 +144,14 @@ changing the module. Summary:
   the Gradle task `dockerArtifacts` (`build/docker/`: `app.jar`, the agent, `agent.properties`) from source or as a
   prebuilt context. `.dockerignore` is an allow-list: a new build input (e.g. a root `gradle.properties`) must be
   added to it. Base images are pinned by tag and digest; bump both together. Details in `docs/dockerization.md`.
+- **Containers in Compose**: `compose.app.yml` adds the four services on top of `docker-compose.yml`, which stays
+  infrastructure-only (never add the services there, and don't name the file `docker-compose.override.yml`, which
+  Compose loads automatically). Inside it, addresses are Compose service names, hard-coded, never read from `.env`
+  (that holds the host-run `localhost` values) and never `host.docker.internal`. Optional settings are valueless
+  `VAR:` entries, so an unset variable keeps the application default. A new environment variable that containers
+  need goes into `compose.app.yml` too. Images are `${<SERVICE>_IMAGE:-observability/<service>:local}`, built locally
+  or supplied as a digest reference (`up --no-build`). `OTEL_SERVICE_NAME` comes from the image (`SERVICE`), so the
+  Prometheus `job` stays the Gradle project name.
 - **Externalized configuration**: environment-specific settings are `${VARIABLE:host-default}` placeholders in each
   `application.yaml` (`DB_HOST`/`DB_PORT`, `<SERVICE>_DB_PASSWORD`, `<SERVICE>_HTTP_PORT`, `*_SERVICE_URL`,
   `USER_SERVICE_JWKS_URI`), so a host run needs no variables. `.env.example` documents them all; `.env` is git-ignored.
