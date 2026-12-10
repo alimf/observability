@@ -1,0 +1,385 @@
+# Instrumentation strategy: OpenTelemetry first, Micrometer where Spring already measures
+
+**Status:** Proposed (2026-12-11). Nothing in this document is implemented: no dependency or application code has
+changed. Section 6 is the recommendation, section 9 the plan.
+
+**Summary.** OpenTelemetry stays the primary framework:
+- the Java agent is the only SDK and exporter;
+- the OTel API is used for business metrics and spans;
+- everything leaves over OTLP through the Collector.
+
+Spring Boot, Resilience4j, Spring Data, Spring Security, Spring Cloud Gateway and Spring AI already record many
+Micrometer meters in every service. They go nowhere: there is no Micrometer registry, so Boot keeps them in an
+in-memory registry nobody reads.
+
+The OTel agent ships a Micrometer bridge, off by default. Switching it on exports those meters through the existing
+OTLP pipeline, with the same `service.name`, no new dependency and no second exporter. A one-service experiment shows
+it works with Spring Boot 4.2.
+
+The work is filtering. Unfiltered, the bridge triples the series count and duplicates what the agent already
+measures. One duplicate is an exact name and label collision: `resilience4j_circuitbreaker_state`.
+
+Contents:
+
+1. [Method and evidence](#1-method-and-evidence)
+2. [Current instrumentation inventory](#2-current-instrumentation-inventory)
+3. [Missing operational metrics](#3-missing-operational-metrics)
+4. [Ownership matrix: OpenTelemetry versus Micrometer](#4-ownership-matrix-opentelemetry-versus-micrometer)
+5. [Potential duplicate instrumentation](#5-potential-duplicate-instrumentation)
+6. [Recommended Micrometer integration mechanism](#6-recommended-micrometer-integration-mechanism)
+7. [Version compatibility and stability](#7-version-compatibility-and-stability)
+8. [Impact on dashboards and alerts](#8-impact-on-dashboards-and-alerts)
+9. [Implementation plan](#9-implementation-plan)
+
+---
+
+## 1. Method and evidence
+
+| Source | What it showed |
+|---|---|
+| `build.gradle` files, Gradle `runtimeClasspath` | dependencies and resolved versions (7) |
+| Code search for `io.opentelemetry`, `Meter`, `@WithSpan`, `MeterRegistry`, `@Timed`, `@Observed` | custom instruments (2.3) |
+| `application.yaml` (each service), `deploy/otel/*`, `deploy/prometheus/*`, `deploy/grafana/*` | Actuator, agent, Collector, rules, dashboards |
+| Prometheus series of all four jobs (`/api/v1/series`, last 3 h) | what is actually exported today (2.2) |
+| `/actuator/metrics` of every service, exposed temporarily through an environment override | which Micrometer meters exist but aren't exported (2.5) |
+| order-service run with `OTEL_INSTRUMENTATION_MICROMETER_ENABLED=true` | whether the agent's Micrometer bridge works with Boot 4.2, what it exports, collisions and series counts (6) |
+
+The overrides were temporary Compose overrides outside the repository, and the containers were recreated with the
+committed configuration afterwards.
+
+---
+
+## 2. Current instrumentation inventory
+
+### 2.1 Pipeline
+
+```
+service JVM ── OpenTelemetry Java agent 2.34.0 (SDK + auto-instrumentation) ── OTLP/HTTP ──▶ OTel Collector
+                 ▲ OTel API 1.68 (custom meters, @WithSpan)                                   ├─▶ Tempo (traces)
+                                                                                              ├─▶ Prometheus OTLP receiver (metrics)
+                                                                                              └─▶ Loki /otlp (logs)
+```
+
+- **Agent:** attached by `bootRun` and by the container image, configured by `deploy/otel/agent.properties`.
+  - OTLP http/protobuf for all three signals; metrics exported every 10 s;
+  - the MDC `requestId` attached to log records;
+  - `service.name` = Gradle project name, which becomes the Prometheus `job`.
+- **Collector** (`deploy/otel/collector.yaml`): `memory_limiter`, a `resource/defaults` processor that inserts
+  `deployment.environment.name=local`, `batch`, and one exporter per backend. It doesn't filter or rename metrics.
+- **No Micrometer registry, tracing bridge or exporter dependency** (`libs/common/AGENTS.md`). `libs/common` exposes
+  the agent's `OpenTelemetry` (`GlobalOpenTelemetry.get()`), which is a no-op without the agent (tests,
+  `java -jar` without the agent).
+- **Actuator:** exposes `health` and `info` only. Probe groups: `liveness` = process only, `readiness` = process plus
+  the own database (`docs/dockerization.md` 4.6). `/actuator/metrics` and `/actuator/prometheus` aren't exposed.
+  order-service sets `management.health.circuitbreakers.enabled=true`. No `management.metrics.*` settings exist.
+
+### 2.2 What is exported today (Prometheus, all four jobs)
+
+| Area | Metrics (Prometheus names) | Source | Services |
+|---|---|---|---|
+| HTTP server | `http_server_request_duration_seconds` (`http_route`, method, status), histogram with semconv buckets 5 ms–10 s | agent (stable semconv) | all; on the gateway `http_route` is the route id (`user-service`, ...) |
+| HTTP client | `http_client_request_duration_seconds` (`server_address`, status, `error_type`) | agent | gateway (to the services), order and product (JWKS) |
+| JVM memory | `jvm_memory_used_bytes`, `_committed_bytes`, `_limit_bytes`, `_used_after_last_gc_bytes` (by pool and type) | agent runtime-telemetry | all |
+| Garbage collection | `jvm_gc_duration_seconds` (`jvm_gc_name`, `jvm_gc_action`) | agent | all |
+| Threads, classes | `jvm_thread` (count by daemon and state), `jvm_class`, `jvm_class_loaded_total`, `jvm_class_unloaded_total` | agent | all |
+| CPU | `jvm_cpu_time_seconds_total`, `jvm_cpu_recent_utilization_ratio`, `jvm_cpu` (count) | agent | all |
+| Connection pool | `db_client_connections_usage` (idle/used), `_max`, `_idle_min`, `_pending_requests`, `_create_time_milliseconds`, `_wait_time_milliseconds`, `_use_time_milliseconds` (`pool_name`) | agent HikariCP instrumentation (older experimental semconv names, milliseconds) | user, order, product |
+| JDBC queries | none as metrics; every statement is a span | agent JDBC instrumentation (traces only) | user, order, product |
+| Business | `orders_created_total`, `orders_creation_failures_total`, `orders_payment_success_total`, `orders_creation_duration_seconds` (custom buckets 25 ms–10 s), `users_registered_total`, `users_logins_total` (`outcome`) | custom, OTel API | order, user |
+| Resilience | `resilience4j_circuitbreaker_state` (`name`, `state`; 1 for the current state) | custom OTel gauge in `OrderMetrics`, named after Resilience4j's Micrometer gauge | order |
+| Pipeline self-metrics | `otlp_exporter_seen_total`, `otlp_exporter_exported_total`, `processedSpans_total`, `processedLogs_total`, `queueSize_ratio` | agent SDK | all |
+| Liveness of the push | `target_info` (resource attributes) | Prometheus OTLP receiver | all |
+
+Not covered at all: executors, Tomcat, caches, messaging, log-event counts, process/OS, JVM buffer pools, retries,
+circuit-breaker call outcomes, repository or query latency, Spring AI.
+
+### 2.3 Custom instrumentation in code
+
+| Where | What | API |
+|---|---|---|
+| `order-service/.../observability/OrderMetrics` | the four `orders.*` instruments; the `resilience4j.circuitbreaker.state` gauge read from `CircuitBreakerRegistry` | OTel metrics API |
+| `user-service/.../observability/UserMetrics` | `users.registered`, `users.logins{outcome}` | OTel metrics API |
+| `SimulatedPaymentClient.authorize` | span `payment authorize` with `order.id` | `@WithSpan`, `@SpanAttribute` |
+| `OrderAssistant` | span `order assistant chat` | `@WithSpan` |
+
+No `MeterRegistry`, `@Timed`, `@Observed` or `@Counted` anywhere.
+
+### 2.4 Rules and dashboards (consumers)
+
+- `deploy/prometheus/alerts.yml`:
+  - `ServiceDown` uses `target_info`;
+  - `HighLoginFailureRate` uses `users_logins_total`;
+  - `HighOrderFailureRate` and `HighOrderCreationLatencyP99` use the `orders_*` metrics;
+  - `PaymentCircuitBreakerOpen` uses `resilience4j_circuitbreaker_state{name="paymentClient",state="open"}`.
+- `deploy/grafana/dashboards/orders-dashboard.json` has four panels on `orders_created_total`,
+  `orders_creation_failures_total`, `orders_payment_success_total`, `orders_creation_duration_seconds_bucket` and
+  `resilience4j_circuitbreaker_state`.
+- No dashboard or alert uses HTTP, JVM or connection-pool metrics, although they are exported.
+
+### 2.5 Micrometer meters that already exist, unexported
+
+`spring-boot-starter-actuator` brings Micrometer 1.18, and Boot auto-configures binders into an internal
+`SimpleMeterRegistry`. Listed from `/actuator/metrics`:
+
+| Group | Meters | Services |
+|---|---|---|
+| JVM (Micrometer names) | `jvm.memory.*`, `jvm.gc.pause`, `jvm.gc.overhead`, `jvm.gc.memory.allocated/promoted`, `jvm.gc.live.data.size`, `jvm.gc.max.data.size`, `jvm.gc.cpu.time`, `jvm.threads.*`, `jvm.classes.*`, `jvm.compilation.time`, `jvm.info`, **`jvm.buffer.count/memory.used/total.capacity`** | all |
+| Process and system | **`process.files.open/max`**, `process.cpu.usage`, `process.cpu.time`, **`process.uptime`**, `process.start.time`, **`system.cpu.usage`**, `system.cpu.count`, **`system.load.average.1m`**, `disk.free/total` | all |
+| Startup | **`application.started.time`**, **`application.ready.time`** | all |
+| Logging | **`logback.events`** (`level`) | all |
+| HTTP | `http.server.requests`; `http.client.requests` (gateway) | all |
+| Gateway | **`spring.cloud.gateway.requests`** (`routeId`, `outcome`, `status`, `httpMethod`), `spring.cloud.gateway.routes.count` | gateway |
+| Connection pool | `hikaricp.connections.*` (incl. **`hikaricp.connections.timeout`**, `.acquire`, `.usage`, `.creation`), `jdbc.connections.*` | user, order, product |
+| Data access | **`spring.data.repository.invocations`** (`repository`, `method`, `state`, `exception`) | user, order, product |
+| Executors | **`executor.active`, `.queued`, `.queue.remaining`, `.pool.size/core/max`, `.completed`** (Boot's `applicationTaskExecutor`) | all |
+| Security | `spring.security.authentications`, `.authorizations`, `.http.secured.requests`, `.filterchains` and about 30 `spring.security.filterchains.*.before/after` counters | user, order, product |
+| Tomcat | `tomcat.sessions.*` (no thread metrics: they need `server.tomcat.mbeanregistry.enabled`) | user, order, product |
+| Resilience4j | **`resilience4j.circuitbreaker.calls`** (`kind`: successful/failed/ignored), **`.failure.rate`**, **`.slow.call.rate`**, **`.slow.calls`**, **`.not.permitted.calls`**, `.buffered.calls`, `.state`; **`resilience4j.retry.calls`** (`kind`: successful/failed with or without retry) | order |
+| Spring AI (expected, not observed) | `gen_ai.client.operation` (latency), `gen_ai.client.token.usage` (input/output tokens), `spring.ai.chat.client.*`. Registered on the first chat call, which the experiment didn't make (no `ANTHROPIC_API_KEY`) | order |
+| Scheduling (expected, not observed) | `tasks.scheduled.execution` for `ConversationStore`'s hourly `@Scheduled` cleanup | order |
+
+Bold marks the meters that fill a gap (section 3). The rest duplicate the agent or aren't useful (section 5).
+
+---
+
+## 3. Missing operational metrics
+
+The gaps that matter for this system, by value. "Micrometer" means the meter already exists (2.5) and only needs
+exporting.
+
+| Priority | Gap | Why it matters here | Filled by |
+|---|---|---|---|
+| High | **Payment resilience outcomes:** circuit-breaker calls by kind, failure rate, slow calls, not-permitted calls; retry calls by kind | Payment fails 10% at random, so retries and breaker trips are the main failure mode of the system. Today only the breaker *state* is visible; retries are invisible | Micrometer (Resilience4j binder) |
+| High | **AI assistant usage:** token usage (input/output), operation latency, errors | Direct cost driver; latency dominates `/chat` | Micrometer (Spring AI observations); the agent has no Anthropic instrumentation |
+| High | **Repository / query latency** | JDBC is only visible per trace. No metric shows which repository method is slow or failing | Micrometer `spring.data.repository.invocations` |
+| Medium | **Connection-pool timeouts and acquire latency as a histogram** | The agent's pool metrics have pending requests and wait time but no timeout counter; a timeout is a 500 to the caller | Micrometer `hikaricp.connections.timeout` (the agent's other pool metrics stay) |
+| Medium | **Log events by level** | A cheap, label-free error-rate signal per service, independent of Loki queries | Micrometer `logback.events` |
+| Medium | **Process and OS:** open files vs limit, uptime, process and system CPU usage, load | File descriptor exhaustion and restarts aren't visible. `jvm_cpu_recent_utilization_ratio` is the only CPU signal | Micrometer `process.*`, `system.*` (alternative: the agent's experimental runtime telemetry, see 7) |
+| Medium | **Direct/buffer memory** | The gateway is Netty-based; direct-memory growth is outside the heap pools the agent reports | Micrometer `jvm.buffer.*` |
+| Medium | **Startup time** | Regressions in start-up time affect the 90 s health-check window and future Kubernetes startup probes | Micrometer `application.started.time`, `application.ready.time` |
+| Low | **Executor saturation** (active, queued, remaining) | Boot's `applicationTaskExecutor`. Little used today, so it's only worth exporting once work is offloaded to it | Micrometer `executor.*` |
+| Low | **Scheduled task duration and failures** | The hourly conversation cleanup can fail silently | Micrometer `tasks.scheduled.execution` |
+| Low | **Tomcat thread pool saturation** | Request queueing under load is invisible | Micrometer `tomcat.threads.*` after `server.tomcat.mbeanregistry.enabled=true` |
+| – | Caches | no cache in the code (no `@Cacheable`, `CacheManager`, Caffeine) | not applicable until one exists; then Micrometer's cache binders |
+| – | Messaging | no broker in the system | not applicable; when one is added, the agent instruments Kafka/RabbitMQ clients (OTel owns it) |
+| – | Container CPU/memory and throttling | outside the JVM | cAdvisor (`docs/dockerization.md` follow-ups), not Micrometer |
+
+---
+
+## 4. Ownership matrix: OpenTelemetry versus Micrometer
+
+The rules:
+1. **Traces and logs are OpenTelemetry only.** No Micrometer Tracing bridge.
+2. **Where the agent measures something under stable semantic conventions, OTel owns the metric**, and the Micrometer
+   equivalent is switched off.
+3. **Business metrics are written with the OTel API** in code.
+4. **Micrometer owns only what the agent doesn't measure and a Spring library already does.** Its meters are exported
+   *through the agent* (section 6), so OTel stays the only SDK and pipeline.
+
+| Area | Owner | Metric(s) | Micrometer equivalent |
+|---|---|---|---|
+| HTTP server | OTel agent | `http.server.request.duration` | `http.server.requests`: disable |
+| HTTP client | OTel agent | `http.client.request.duration` | `http.client.requests`: disable |
+| Gateway per route | OTel agent (`http_route` = route id) | `http.server.request.duration` | `spring.cloud.gateway.requests`: disable |
+| JVM memory, GC, threads, classes, CPU | OTel agent | `jvm.memory.*`, `jvm.gc.duration`, `jvm.thread.count`, `jvm.class.*`, `jvm.cpu.*` | `jvm.memory.*`, `jvm.gc.pause`, `jvm.threads.*`, `jvm.classes.*`, `jvm.info`: disable |
+| JVM buffer pools | Micrometer | `jvm.buffer.*` | (OTel has it only in experimental runtime telemetry) |
+| GC overhead, allocation | Micrometer (optional) | `jvm.gc.overhead`, `jvm.gc.memory.allocated` | keep only if a dashboard uses them |
+| Process, system | Micrometer | `process.files.*`, `process.uptime`, `process.cpu.usage`, `system.cpu.usage`, `system.load.average.1m` | `process.cpu.time`: disable (agent `jvm.cpu.time`) |
+| Startup | Micrometer | `application.started.time`, `application.ready.time` | – |
+| Connection pool (state) | OTel agent | `db.client.connections.*` | `hikaricp.connections.*`, `jdbc.connections.*`: disable, except below |
+| Connection-pool timeouts | Micrometer | `hikaricp.connections.timeout` | (agent has no equivalent today) |
+| JDBC statements | OTel agent | spans | – |
+| Repository latency | Micrometer | `spring.data.repository.invocations` | – |
+| Executors, scheduled tasks | Micrometer | `executor.*`, `tasks.scheduled.execution` | – |
+| Tomcat threads | Micrometer (when enabled) | `tomcat.threads.*` | `tomcat.sessions.*`: disable (stateless API) |
+| Logging | OTel agent (log records); Micrometer (counts) | log records over OTLP; `logback.events` | – |
+| Security | OTel agent (HTTP status codes) | – | `spring.security.*`: disable (≈30 counters, little operational value) |
+| Resilience4j | Micrometer, except the state gauge for now | `resilience4j.circuitbreaker.*`, `resilience4j.retry.calls` | `resilience4j.circuitbreaker.state`: see 5 (collision) |
+| Circuit-breaker state | OTel API (custom), for now | `resilience4j.circuitbreaker.state` | Micrometer's identical gauge: disable until the bridge is proven, then consider deleting the custom one |
+| Spring AI | Micrometer (observations) | `gen_ai.client.operation`, `gen_ai.client.token.usage` | – |
+| Business | OTel API (custom) | `orders.*`, `users.*` | – |
+| Messaging, caches | n/a today | – | – |
+
+---
+
+## 5. Potential duplicate instrumentation
+
+Measured with the bridge switched on in order-service: **225 active series per instance without the bridge
+(user-service), 684 with it (order-service)**, and 177 instead of about 35 metric names.
+
+| Duplicate | OTel name | Micrometer name | Effect if both are exported |
+|---|---|---|---|
+| **Circuit-breaker state** | `resilience4j_circuitbreaker_state{name,state}` (custom) | `resilience4j_circuitbreaker_state{name,state}` (Resilience4j binder) | **Exact collision, observed.** Same name and labels (state values match: `closed`, `open`, `half_open`, `disabled`, `forced_open`, `metrics_only`). Prometheus 2.54 doesn't keep the OTel scope as a label, so one sample per labelset survives (6 series per instance instead of 12). Today the values agree; after a divergence (e.g. a second breaker registered differently) the alert could read either. Must be resolved before the bridge is enabled |
+| HTTP server | `http_server_request_duration_seconds` | `http_server_requests_seconds` | two latency metrics per request with different labels (`http_route` vs `uri`) and buckets |
+| HTTP client | `http_client_request_duration_seconds` | `http_client_requests_seconds` (gateway) | same |
+| Gateway routes | `http_server_request_duration_seconds{http_route="<route id>"}` | `spring_cloud_gateway_requests_seconds{routeId}` | same requests counted twice |
+| JVM memory | `jvm_memory_used_bytes{jvm_memory_pool_name,jvm_memory_type}` | `jvm_memory_used_bytes{area,id}` | **same Prometheus name, different labels**: both series live under one name and break `sum(jvm_memory_used_bytes)` |
+| JVM memory after GC | `jvm_memory_used_after_last_gc_bytes` | `jvm_memory_used_after_last_gc_bytes` (and `jvm_memory_usage_after_gc`) | same name clash |
+| JVM committed | `jvm_memory_committed_bytes` | `jvm_memory_committed_bytes` | same name clash |
+| GC | `jvm_gc_duration_seconds` | `jvm_gc_pause_seconds` | duplicate measurement |
+| Threads, classes | `jvm_thread`, `jvm_class_*` | `jvm_threads_*`, `jvm_classes_*` | duplicate measurement |
+| CPU | `jvm_cpu_time_seconds_total` | `process_cpu_time_nanoseconds_total` | duplicate, different unit |
+| Connection pool | `db_client_connections_*` | `hikaricp_connections_*`, `jdbc_connections_*` | three views of one pool |
+| Security | (HTTP status on `http_server_request_duration`) | `spring_security_*` (≈35 names) | volume, little value |
+
+Also noise, not a duplicate: the readiness health checks (every 10 s per service, every 2 s while starting) are in
+`http_server_request_duration_seconds{http_route="/actuator/health/**"}` and inflate request rates. Dashboards should
+exclude `http_route=~"/actuator.*"`. A Collector `filter` processor could drop them, at the cost of not seeing probe
+latency.
+
+---
+
+## 6. Recommended Micrometer integration mechanism
+
+**Recommendation: the OpenTelemetry agent's Micrometer bridge, plus Micrometer meter filters in Spring Boot
+configuration.**
+
+- **Enable:** `otel.instrumentation.micrometer.enabled=true` in `deploy/otel/agent.properties` (or the
+  `OTEL_INSTRUMENTATION_MICROMETER_ENABLED` variable). The agent's `spring-boot-actuator-autoconfigure` instrumentation
+  adds an `OpenTelemetryMeterRegistry` to Boot's composite registry. Every Boot-bound meter is then recorded by the
+  agent's SDK and exported with the other metrics.
+- **Verified** with Boot 4.2.0 and agent 2.34.0 (order-service):
+  - executor, Hikari, JVM, logback, process, Resilience4j, Spring Data and Spring Security meters arrived in
+    Prometheus under `job="order-service"`, with the same resource attributes;
+  - no error in the service or Collector logs.
+- **No new dependency.** Micrometer 1.18 comes with the Actuator, and `resilience4j-micrometer` with
+  `resilience4j-spring-boot4`. Without the agent (tests, plain `java -jar`) nothing changes: Boot keeps its in-memory
+  registry, as today.
+- **Filter with Boot properties** (`management.metrics.enable.<prefix>=false`) so only the meters owned by Micrometer
+  (section 4) are created. Sketch, to be validated during implementation (Boot 4 property names, per-service
+  differences):
+
+  ```yaml
+  management:
+    metrics:
+      enable:
+        http.server.requests: false        # agent: http.server.request.duration
+        http.client.requests: false        # agent: http.client.request.duration
+        spring.cloud.gateway.requests: false
+        jvm.memory: false                  # agent: jvm.memory.*
+        jvm.gc.pause: false                # agent: jvm.gc.duration
+        jvm.threads: false
+        jvm.classes: false
+        jvm.info: false
+        process.cpu.time: false            # agent: jvm.cpu.time
+        jdbc.connections: false            # agent: db.client.connections.*
+        hikaricp: false
+        hikaricp.connections.timeout: true # the one pool metric the agent lacks (more specific wins)
+        tomcat.sessions: false
+        spring.security: false
+        resilience4j.circuitbreaker.state: false   # the custom OTel gauge owns it (section 5)
+      distribution:
+        percentiles-histogram:             # without this, bridged timers export only a +Inf bucket
+          spring.data.repository.invocations: true
+          resilience4j.circuitbreaker.calls: true
+          gen_ai.client.operation: true
+          hikaricp.connections.acquire: true
+  ```
+
+  Shared defaults belong in one place (e.g. an `EnvironmentPostProcessor` or a default properties file in
+  `libs/common`), with per-service additions in their `application.yaml`. The gateway doesn't depend on
+  `libs/common`, so it needs its own copy.
+- **Histograms:** confirmed in the experiment. Bridged Micrometer timers without a configured distribution arrive
+  with only a `+Inf` bucket (count and sum, no percentiles). The agent's own histograms have semconv buckets. Every
+  timer that a dashboard or alert takes a quantile of needs `percentiles-histogram` (or explicit SLO buckets).
+- **Naming:** bridged meters keep Micrometer names, translated by the OTLP-to-Prometheus mapping
+  (`resilience4j.circuitbreaker.calls` becomes `resilience4j_circuitbreaker_calls_seconds_*`; counters get `_total`).
+  They also bring Micrometer's `_max` gauges. They don't follow OTel semantic conventions, which is acceptable for
+  library-specific meters that have no semconv equivalent.
+
+Alternatives considered:
+
+| Option | Why not |
+|---|---|
+| `micrometer-registry-otlp` (Boot's OTLP metrics export) | A second exporter beside the agent: its own endpoint, push interval and resource configuration (`service.name` and `deployment.environment.name` would have to be kept in sync by hand), a second connection to the Collector, and it exports everything Boot binds, duplicates included. Stable, but splits the pipeline |
+| `micrometer-registry-prometheus` + scraping | Contradicts the push architecture (no scrape jobs for services, `ServiceDown` built on `target_info`); needs the metrics endpoint exposed and secured |
+| `opentelemetry-micrometer-1.5` library as a `MeterRegistry` bean in `libs/common` | The same bridge without relying on the agent's Boot hook. Adds an alpha dependency; only worth it if the agent's hook breaks with a future Boot (fallback, see 7) |
+| Rewrite the gaps with the OTel API in our code | Re-implements what Resilience4j, Spring Data, Hikari and Spring AI already measure; more code, and it drifts from the libraries |
+| Micrometer Tracing (`micrometer-tracing-bridge-otel`) | Not needed: the agent already traces everything; a second tracing path creates duplicate or broken spans |
+| Agent's experimental runtime telemetry (`otel.instrumentation.runtime-telemetry.emit-experimental-telemetry`) for buffers, CPU, file descriptors | A valid OTel-only alternative for the JVM and process gaps (OTel names, one owner). Experimental names may change; it doesn't cover the Spring-specific gaps. Worth evaluating together with step 1 of the plan |
+
+---
+
+## 7. Version compatibility and stability
+
+| Component | Version (resolved) | Stability notes |
+|---|---|---|
+| Spring Boot | 4.2.0 | Metrics auto-configuration moved packages in Boot 4 (`spring-boot-micrometer-metrics`). The agent's Boot hook still works (verified), but it relies on Boot internals: `AutoConfigurationImportSelector` and `CompositeMeterRegistry` |
+| Micrometer | 1.18.0 (`micrometer-core`, `-observation`, `-commons`) | Stable API. Meter names of Boot binders are stable within a minor line |
+| OpenTelemetry Java agent | 2.34.0; the Micrometer module is versioned **`2.34.0-alpha`** | **Alpha, off by default.** Settings: `otel.instrumentation.micrometer.enabled`, `.base-time-unit` (default seconds), `.prometheus-mode.enabled`, `.histogram-gauges.enabled`. Treat every agent upgrade as needing a check that the bridged meters still arrive |
+| OpenTelemetry API | 1.68.0 | Stable; custom instruments unaffected |
+| resilience4j-micrometer | 2.4.0 (via `resilience4j-spring-boot4`) | Meter names (`resilience4j.circuitbreaker.*`, `resilience4j.retry.calls`) are stable and documented |
+| HikariCP | 7.1.0 | Micrometer tracker built in; agent instrumentation reports older experimental `db.client.connections.*` names in **milliseconds**. They will change when the agent adopts the stable database-pool semconv: a future rename for any dashboard built on them |
+| Spring AI | 2.1.0 | Observations follow OTel GenAI semconv names (`gen_ai.*`), which are still in development upstream |
+| Spring Cloud Gateway | 5.1 (2026.0) | `spring.cloud.gateway.requests` duplicates the agent; to be disabled |
+| Prometheus | 2.54.1, OTLP receiver (feature flag) | Doesn't add `otel_scope_name` as a label, so equal names from different instrumentation scopes collide (observed). Prometheus 3 changes OTLP name translation (`--web.enable-otlp-receiver`, UTF-8 names): an upgrade renames *all* pushed metrics, independent of this plan |
+
+Guard rails for the implementation:
+- **Bridge check after upgrades:** after any agent or Boot upgrade, check that a representative bridged metric
+  (e.g. `resilience4j_circuitbreaker_calls_seconds_count`) still arrives.
+  - An automated check fits the container smoke test: query Prometheus after the run.
+  - If the agent hook breaks, fall back to the `opentelemetry-micrometer-1.5` library bean.
+- **Keep alert-critical metrics independent of the alpha bridge:** for now, `PaymentCircuitBreakerOpen` keeps reading
+  the custom OTel gauge.
+- **Cardinality:** `spring.data.repository.invocations` (repository × method × state × exception) and
+  `logback.events` (level) are bounded. `http.*` meters with `uri` would not be, which is another reason to keep them
+  disabled.
+
+---
+
+## 8. Impact on dashboards and alerts
+
+**Existing alerts and the orders dashboard are unaffected** if the plan is followed. They only use `target_info`, the
+custom `orders_*`/`users_*` metrics and `resilience4j_circuitbreaker_state`, and none of those change: the
+Micrometer state gauge is disabled, so the custom one remains the only writer.
+
+Two things would break the existing consumers:
+- **Enabling the bridge without filters:** `resilience4j_circuitbreaker_state` gets two writers (section 5). Any
+  future JVM panel on `jvm_memory_used_bytes` would mix two label schemes.
+- **Deleting the custom state gauge later** in favour of Micrometer's: transparent to `PaymentCircuitBreakerOpen` and
+  the dashboard panel (same name, same labels, same values). It just moves the alert onto the alpha bridge (section
+  7).
+
+Series growth, per service instance:
+- 684 active series unfiltered with the bridge, against 225 without it.
+- With the filters in section 6, the estimate is roughly +60–120 per service (Resilience4j and repository histograms
+  dominate).
+- That's well within a single Prometheus.
+
+New panels and alerts this enables (not part of this document's scope):
+
+| Signal | Suggested use |
+|---|---|
+| `resilience4j_retry_calls_total{kind}` | "payments needing retries" panel; alert when `failed_with_retry` rises |
+| `resilience4j_circuitbreaker_failure_rate`, `_not_permitted_calls_total` | breaker panel next to the state; requests rejected while open |
+| `hikaricp_connections_timeout_total` | alert on any increase (callers got 500s) |
+| `logback_events_total{level="error"}` | per-service error-rate panel and alert |
+| `process_files_open_files / process_files_max_files` | alert above 80% |
+| `jvm_buffer_memory_used_bytes` | gateway direct-memory panel |
+| `spring_data_repository_invocations_seconds_bucket` | slowest repository methods (p95) |
+| `gen_ai_client_token_usage_total` | assistant token usage and cost panel |
+| `application_ready_time_seconds` | startup-time trend against the 90 s health-check window |
+
+The `.claude/rules/observability.md` contract still holds: renaming a meter or the `paymentClient` instance breaks
+alerts and dashboards. New alerts must use the Prometheus form of the bridged names.
+
+---
+
+## 9. Implementation plan
+
+Each step is separately reviewable and keeps OTel as the only SDK and exporter.
+
+1. **Filters first:** add the `management.metrics.enable.*` and `percentiles-histogram` settings (shared defaults
+   plus per-service). No visible effect yet: the meters stay in Boot's in-memory registry. Unit test: the disabled
+   meters aren't registered (`MeterRegistry` in a Boot test).
+2. **Enable the bridge:** `otel.instrumentation.micrometer.enabled=true` in `agent.properties`. Verify in Prometheus:
+   - the expected names arrive;
+   - no duplicate `resilience4j_circuitbreaker_state` (6 series per instance, one writer);
+   - series count per instance;
+   - existing alerts and dashboard unchanged.
+3. **Dashboards and alerts** for the new signals (section 8), following `.claude/rules/observability.md`.
+4. **Optional:** evaluate the agent's experimental runtime telemetry for buffers, CPU and file descriptors (OTel
+   owner) against Micrometer's `process.*`/`jvm.buffer.*`, and pick one owner. Enable Tomcat MBeans for thread-pool
+   metrics.
+5. **Later:** once the bridge has held through an agent upgrade, decide whether to delete the custom
+   circuit-breaker gauge in favour of Resilience4j's (same series).
