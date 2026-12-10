@@ -317,7 +317,7 @@ against a real PostgreSQL through Testcontainers. With Docker running they execu
 
 | Problem                                                    | Fix                                                                  |
 |------------------------------------------------------------|----------------------------------------------------------------------|
-| `Unsupported class file major version 71`                  | Stale Gradle daemon. Run `./gradlew --stop`, then build again.       |
+| `Unsupported class file major version 71`                  | A Gradle older than 9.8 (stale daemon or a global `gradle`) on JDK 27. Use `./gradlew`; run `./gradlew --stop`, then build again. |
 | Build fails, error unclear                                 | Re-run with `--stacktrace` (or `--info` for full logs).              |
 | Not sure which task to run                                 | `./gradlew tasks` or `./gradlew help --task <task>`                  |
 | `role "order_service" does not exist` / database missing   | Run `docker compose up -d` again: `postgres-init` creates them (keeps data). Check `docker compose logs postgres-init`. |

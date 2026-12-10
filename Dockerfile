@@ -22,18 +22,16 @@
 # "source" or "prebuilt": which stage supplies the artifacts.
 ARG ARTIFACTS=source
 ARG JDK_IMAGE=eclipse-temurin:27.0.1.1_4-jdk-resolute@sha256:7999c21b1f4d0051f35396f3d663e27d9b0d2d44bbd5b8fb5416d20e75f809d2
-ARG GRADLE_JDK_IMAGE=eclipse-temurin:21.0.13.1_2-jdk-resolute@sha256:e96f80a2a47215f3bab2927bbdae032cbd0bee7a402a5efd0a6b55e8dc55771a
 ARG RUNTIME_IMAGE=eclipse-temurin:27.0.1.1_4-jre-resolute@sha256:bd068e7b279fc6a3069b4a115aa273a7785ef7374e4503fe48955ef5c5e22449
 
 # The jar is platform-independent bytecode, so it is built and unpacked once on the build machine's own platform
 # (no emulation when building for another CPU); only the runtime stage is per target platform.
+# The same JDK 27 runs Gradle, compiles and unpacks the jar.
 FROM --platform=$BUILDPLATFORM ${JDK_IMAGE} AS jdk
 
 # --- Path 1: build from source ----------------------------------------------------------------------------------
-# Gradle 9.7 can't run on JDK 27, so Gradle runs on JDK 21 and compiles with a JDK 27 toolchain (the build platform's,
-# copied from the jdk stage). The build has no toolchain resolver, so Gradle must not try to download one.
-FROM --platform=$BUILDPLATFORM ${GRADLE_JDK_IMAGE} AS source-build
-COPY --from=jdk /opt/java/openjdk /opt/jdk-27
+# Gradle runs on the image's JDK 27, which is also the build's toolchain.
+FROM jdk AS source-build
 ENV GRADLE_USER_HOME=/gradle-home
 WORKDIR /workspace
 COPY gradlew settings.gradle build.gradle ./
@@ -45,11 +43,7 @@ ARG SERVICE
 # The cache mount keeps the Gradle distribution and dependencies between builds; it never ends up in an image.
 RUN --mount=type=cache,id=gradle-home,target=/gradle-home \
     test -n "${SERVICE}" || { echo 'Set --build-arg SERVICE=<service>, e.g. user-service' >&2; exit 1; }; \
-    ./gradlew --no-daemon --console=plain \
-        -Porg.gradle.java.installations.paths=/opt/jdk-27 \
-        -Porg.gradle.java.installations.auto-detect=false \
-        -Porg.gradle.java.installations.auto-download=false \
-        ":services:${SERVICE}:dockerArtifacts" \
+    ./gradlew --no-daemon --console=plain ":services:${SERVICE}:dockerArtifacts" \
  && cp -r "services/${SERVICE}/build/docker" /artifacts
 
 FROM scratch AS source
