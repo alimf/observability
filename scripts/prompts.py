@@ -11,8 +11,9 @@
 Files: prompts/<YYYY-MM-DD>-<session id, 8 chars>.md, one per session, plus prompts/README.md (index).
 Obvious secrets (API keys, tokens, private keys) are redacted before anything is written.
 Background-task notifications are not logged (nobody typed them). Git operations are not logged either: `!git ...`/`!gh ...` shell commands, git slash commands (/ship, /steward, /commit, ...)
-and prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch").
-A prompt that asks for other work too ("fix the flag, commit and push") is kept whole.
+and prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"), or for
+git work after a short follow-up of at most FOLLOW_UP_WORDS words ("yes fix the test, then commit, push and open a PR").
+A prompt that asks for more work than that ("add the flag to the gateway, commit and push") is kept whole.
 """
 import datetime
 import glob
@@ -45,6 +46,8 @@ GIT_WORDS = re.compile(r"\b(?:[\w./-]+\s+)?branch(?:es)?\b|\bpull\s+requests?\b|
 FILLER = set("""yes y yeah yep ok okay sure please pls now then and also too it them this that these those the a an
 all both together everything changes change open create delete remove do go ahead keep to on of new local remote main
 origin up again with just me for latest current one""".split())
+# A git request may carry a short follow-up ("fix the test, then commit"); longer prompts describe real work.
+FOLLOW_UP_WORDS = 3
 
 
 def is_system_event(text):
@@ -53,7 +56,7 @@ def is_system_event(text):
 
 
 def is_git_operation(text):
-    """True for a prompt that only asks for git work, which the log leaves out."""
+    """True for a prompt that asks for git work and at most a short follow-up, which the log leaves out."""
     text = text.strip()
     if text.startswith('/'):
         return text[1:].split(maxsplit=1)[0].lower() in GIT_SLASH_COMMANDS if len(text) > 1 else False
@@ -63,14 +66,15 @@ def is_git_operation(text):
     if not GIT_WORDS.search(text):
         return False
     rest = re.findall(r"[a-z0-9']+", GIT_WORDS.sub(' ', text.lower()))
-    return all(word in FILLER for word in rest)
+    return sum(word not in FILLER for word in rest) <= FOLLOW_UP_WORDS
 
 
 README_HEAD = """# Prompts
 
 The prompts typed into AI coding agents while building this project, one file per session, oldest first.
 Slash commands (`/init`, ...) and `!` shell commands are listed too, marked as commands. Git operations
-(`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ...) are left out.
+(`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ..., perhaps after
+a short follow-up like "yes fix the test, then commit and push") are left out.
 
 New prompts are appended automatically by a Claude Code hook (`.claude/settings.json` →
 `scripts/prompts.py record`). Don't edit these files by hand; see the "Prompt log" convention in `AGENTS.md`.
@@ -98,19 +102,37 @@ def kind(text):
     return None
 
 
-def entry(when, text, pasted=()):
-    text = redact(text.rstrip())
+# The hook gets pasted text inline, wrapped in these tags; the log keeps only the text.
+PASTE_TAG = re.compile(r'^[ \t]*</?pasted_content\b[^>\n]*>[ \t]*\n?', re.M)
+PASTE_PLACEHOLDER = re.compile(r'\[Pasted text #(\d+)(?: \+\d+ lines)?\]')
+
+
+def expand_pastes(text, pasted):
+    """Puts each pasted text where Claude Code's "[Pasted text #N +M lines]" placeholder stands."""
+    missing = False
+
+    def paste(match):
+        nonlocal missing
+        content = pasted.get(match.group(1))
+        if content:
+            return content.rstrip()
+        missing = True
+        return match.group(0)
+
+    return PASTE_PLACEHOLDER.sub(paste, PASTE_TAG.sub('', text)).strip(), missing
+
+
+def entry(when, text, pasted=None):
+    text, missing = expand_pastes(text.rstrip(), pasted or {})
+    text = redact(text)
     k = kind(text)
     lines = [f"## {when:%H:%M}" + (f" · {k}" if k else ""), ""]
     if k:
         lines.append(f"`{text}`")
     else:
         lines += ["```text", text.replace("```", "ʼʼʼ"), "```"]
-    for content in pasted:
-        if content:
-            lines += ["", "Pasted text:", "", "```text", redact(content.rstrip()).replace("```", "ʼʼʼ"), "```"]
-        else:
-            lines += ["", "_The pasted text was not kept by Claude Code and can't be recovered._"]
+    if missing:
+        lines += ["", "_The pasted text was not kept by Claude Code and can't be recovered._"]
     return "\n".join(lines) + "\n\n"
 
 
@@ -189,7 +211,7 @@ def rebuild():
             f.write(header(start, session_id))
             for e in items:
                 when = datetime.datetime.fromtimestamp(e['timestamp'] / 1000)
-                pasted = [p.get('content', '') for p in (e.get('pastedContents') or {}).values()]
+                pasted = {str(p.get('id', key)): p.get('content', '') for key, p in (e.get('pastedContents') or {}).items()}
                 f.write(entry(when, e['display'], pasted))
     write_readme()
     print(f"rebuilt {len(sessions)} sessions in {OUT}")

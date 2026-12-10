@@ -83,8 +83,9 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
   session name per conversation:
   `python3 scripts/prompts.py add <agent>-<YYYY-MM-DD> <<'EOF'` … prompt … `EOF`.
 - Git operations are not recorded: `!git`/`!gh` shell commands, git slash commands (`/ship`, `/steward`, ...) and
-  prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"). A prompt
-  that also asks for other work is kept whole. `is_git_operation` in the script decides; other agents skip the same
+  prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"), also after
+  a short follow-up of up to three words ("yes fix the test, then commit, push and open a PR"). A prompt that asks for
+  more work than that is kept whole. `is_git_operation` in the script decides; other agents skip the same
   prompts.
 - **Link commits and PRs to their prompts**, so work can be traced back to what was asked:
   - Every commit message ends with one `Prompt: prompts/<session file>.md#<HHMM>` trailer per prompt that led to
