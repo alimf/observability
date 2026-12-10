@@ -79,6 +79,19 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
 - **Other agents:** at the start of each turn, record the user's prompt exactly as written (not a summary), with one
   session name per conversation:
   `python3 scripts/prompts.py add <agent>-<YYYY-MM-DD> <<'EOF'` … prompt … `EOF`.
+- Git operations are not recorded: `!git`/`!gh` shell commands, git slash commands (`/ship`, `/steward`, ...) and
+  prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"). A prompt
+  that also asks for other work is kept whole. `is_git_operation` in the script decides; other agents skip the same
+  prompts.
+- **Link commits and PRs to their prompts**, so work can be traced back to what was asked:
+  - Every commit message ends with one `Prompt: prompts/<session file>.md#<HHMM>` trailer per prompt that led to
+    the change, before `Co-Authored-By`. `#<HHMM>` is the anchor GitHub makes from the prompt's `## HH:MM` heading
+    (`#1638`; a repeated time in the same file gets `-1`, `-2`, ...). Find a prompt's commits with
+    `git log --grep 'prompts/<session file>.md#<HHMM>'`.
+  - Every PR description has a `## Prompts` section: one permalink per prompt
+    (`https://github.com/<owner>/<repo>/blob/<commit sha>/prompts/<session file>.md#<HHMM>`, a SHA so the link
+    survives branch deletion) with the prompt's first line.
+  - Git-only prompts ("commit and push", ...) aren't in the log, so they aren't referenced.
 - Never edit, reorder or delete existing entries by hand. To regenerate Claude Code sessions from its local log,
   run `python3 scripts/prompts.py rebuild` (other sessions' files are kept).
 - The script redacts obvious secrets (API keys, tokens, private keys), but it is a safety net: never paste secrets

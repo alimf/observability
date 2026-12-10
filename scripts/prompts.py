@@ -10,6 +10,9 @@
 
 Files: prompts/<YYYY-MM-DD>-<session id, 8 chars>.md, one per session, plus prompts/README.md (index).
 Obvious secrets (API keys, tokens, private keys) are redacted before anything is written.
+Background-task notifications are not logged (nobody typed them). Git operations are not logged either: `!git ...`/`!gh ...` shell commands, git slash commands (/ship, /steward, /commit, ...)
+and prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch").
+A prompt that asks for other work too ("fix the flag, commit and push") is kept whole.
 """
 import datetime
 import glob
@@ -31,10 +34,43 @@ SECRETS = [
     re.compile(r'\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}'),  # JWT
 ]
 
+GIT_SLASH_COMMANDS = {'ship', 'ship-local', 'steward', 'commit', 'commit-push-pr', 'pr', 'push', 'merge', 'rebase',
+                      'branch', 'review-pr', 'pr-comments'}
+GIT_SHELL_COMMANDS = {'git', 'gh'}
+# Git words and phrases; "<name> branch" also removes the branch's name.
+GIT_WORDS = re.compile(r"\b(?:[\w./-]+\s+)?branch(?:es)?\b|\bpull\s+requests?\b|\b(?:git|gh|prs?|commit\w*|push\w*"
+                       r"|merg\w*|rebas\w*|stash\w*|checkout|cherry-pick\w*|amend\w*|squash\w*|fetch\w*|pull\w*|tag)\b",
+                       re.I)
+# Words that carry no task of their own next to a git request ("yes, commit both together", "push it and open a PR").
+FILLER = set("""yes y yeah yep ok okay sure please pls now then and also too it them this that these those the a an
+all both together everything changes change open create delete remove do go ahead keep to on of new local remote main
+origin up again with just me for latest current one""".split())
+
+
+def is_system_event(text):
+    """Background-task notifications reach the hook like prompts, but nobody typed them."""
+    return text.lstrip().startswith('<task-notification>')
+
+
+def is_git_operation(text):
+    """True for a prompt that only asks for git work, which the log leaves out."""
+    text = text.strip()
+    if text.startswith('/'):
+        return text[1:].split(maxsplit=1)[0].lower() in GIT_SLASH_COMMANDS if len(text) > 1 else False
+    if text.startswith('!'):
+        words = text[1:].split()
+        return bool(words) and words[0] in GIT_SHELL_COMMANDS
+    if not GIT_WORDS.search(text):
+        return False
+    rest = re.findall(r"[a-z0-9']+", GIT_WORDS.sub(' ', text.lower()))
+    return all(word in FILLER for word in rest)
+
+
 README_HEAD = """# Prompts
 
 The prompts typed into AI coding agents while building this project, one file per session, oldest first.
-Slash commands (`/init`, ...) and `!` shell commands are listed too, marked as commands.
+Slash commands (`/init`, ...) and `!` shell commands are listed too, marked as commands. Git operations
+(`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ...) are left out.
 
 New prompts are appended automatically by a Claude Code hook (`.claude/settings.json` →
 `scripts/prompts.py record`). Don't edit these files by hand; see the "Prompt log" convention in `AGENTS.md`.
@@ -116,7 +152,7 @@ def record(raw_session=None):
         else:
             data = json.load(sys.stdin)
             prompt, session_id = data.get('prompt') or '', data.get('session_id') or 'unknown'
-        if not prompt.strip():
+        if not prompt.strip() or is_system_event(prompt) or is_git_operation(prompt):
             return
         now = datetime.datetime.now()
         os.makedirs(OUT, exist_ok=True)
@@ -143,10 +179,12 @@ def rebuild():
             sessions.setdefault(e.get('sessionId', 'unknown'), []).append(e)
     os.makedirs(OUT, exist_ok=True)
     for session_id, items in sessions.items():
-        items.sort(key=lambda e: e['timestamp'])
-        start = datetime.datetime.fromtimestamp(items[0]['timestamp'] / 1000)
         for old in glob.glob(os.path.join(OUT, f"*-{short(session_id)}.md")):
             os.remove(old)
+        items = sorted((e for e in items if not is_git_operation(e.get('display', ''))), key=lambda e: e['timestamp'])
+        if not items:
+            continue
+        start = datetime.datetime.fromtimestamp(items[0]['timestamp'] / 1000)
         with open(os.path.join(OUT, f"{start:%Y-%m-%d}-{short(session_id)}.md"), 'w', encoding='utf-8') as f:
             f.write(header(start, session_id))
             for e in items:
