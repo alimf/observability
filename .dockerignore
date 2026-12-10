@@ -1,0 +1,19 @@
+# Allow-list: the build context holds only what the Gradle build needs, so secrets (.env, keys), local build output,
+# IDE files and docs never reach the builder, and edits to them don't invalidate the build cache.
+*
+!gradlew
+!gradle/wrapper/
+!settings.gradle
+!build.gradle
+!deploy/otel/agent.properties
+!libs/
+!services/
+
+# Inside the allowed folders: no build output, Gradle state, IDE output, tests or agent docs.
+**/build/
+**/.gradle/
+**/out/
+**/bin/
+**/src/test/
+**/*.md
+**/*.iml

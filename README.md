@@ -20,6 +20,7 @@ and show up in the dashboards.
 - [API](#api)
 - [Observability](#observability)
 - [Configuration](#configuration)
+- [Container images](#container-images)
 - [Testing](#testing)
 - [Troubleshooting](#troubleshooting)
 - [Roadmap](#roadmap)
@@ -260,6 +261,33 @@ apply to every service started from that shell. Never commit `.env`, keys or oth
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
+
+---
+
+## Container images
+
+One `Dockerfile` builds any service. Compose doesn't run the images yet; see `docs/dockerization.md` for the plan.
+
+```bash
+# Build from source (Gradle runs inside the build; nothing needed on the host but Docker)
+docker build --build-arg SERVICE=user-service -t observability/user-service:local .
+
+# Or package a jar built beforehand (CI): same runtime image
+./gradlew :services:user-service:dockerArtifacts
+docker build --build-arg SERVICE=user-service --build-arg ARTIFACTS=prebuilt \
+  --build-context prebuilt=services/user-service/build/docker -t observability/user-service:local .
+
+# Run it against the Compose infrastructure
+docker run --rm -p 8081:8081 --read-only --tmpfs /tmp \
+  -e DB_HOST=host.docker.internal \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318 \
+  observability/user-service:local
+```
+
+The image runs as a non-root user with the OpenTelemetry agent attached (`OTEL_SERVICE_NAME` = the service name).
+Configure it with the variables above. Set JVM options with `JAVA_TOOL_OPTIONS`; that replaces the default
+`-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`. To change the base images, see the comment at the top of the
+`Dockerfile`.
 
 ---
 
