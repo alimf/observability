@@ -5,7 +5,7 @@
 **Progress:** steps 0–5 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
 `.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
 (section 4.2); `compose.app.yml` for running the services in Compose (section 4.3); separate networks and
-loopback-only ports (section 4.5). Sections 1–3 describe the state *before* them; where that changed, the text says
+loopback-only ports (section 4.5); probe groups, health checks and startup order (section 4.6). Sections 1–3 describe the state *before* them; where that changed, the text says
 so.
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
@@ -216,7 +216,7 @@ Points to watch:
 - **Don't use `/actuator/health` for container health in order-service:** `management.health.circuitbreakers` is on,
   so an open `paymentClient` breaker (a payment outage) would turn the whole health DOWN, and the container would be
   restarted for a downstream problem. Use the `liveness` and `readiness` groups, which contain only the application
-  state.
+  state (since 4.6, readiness also includes the service's own database; the circuit breaker stays out).
 - The containers' own resource usage (CPU throttling, memory) isn't collected. The agent's JVM metrics are visible,
   but container metrics would need cAdvisor (PLAN.md item 6). Out of scope here.
 
@@ -547,6 +547,104 @@ Verified (2026-12-11), all containerized:
   four services report telemetry. With user/product in containers and order-service plus the gateway on the host,
   it passes too.
 
+### 4.6 Health checks and startup orchestration
+
+Implemented after 4.5. Nothing sleeps or waits without a limit. Every dependency is a health state or a completed
+one-shot job, and every health check has a bounded start window.
+
+**Spring Boot probe groups** (`management.endpoint.health.group.*` in each `application.yaml`, explicit since this
+step; before, the probes used Boot's defaults, which contain only the availability state):
+
+| Group | user, order, product | api-gateway | Used by |
+|---|---|---|---|
+| `liveness` (`/actuator/health/liveness`) | `livenessState` | `livenessState` | Kubernetes liveness and startup probes |
+| `readiness` (`/actuator/health/readiness`) | `readinessState`, `db` | `readinessState` | the Compose healthcheck, Kubernetes readiness |
+
+- **Liveness never depends on an external system.** Not PostgreSQL, the Collector, Prometheus, user-service's JWKS
+  or the payment circuit breaker. An outage of any of them would get every instance restarted, and a restart fixes
+  none of them.
+- **Readiness includes the service's own database.** Each service owns its database (ADR-0003), and without it
+  practically every API request fails. A not-ready instance gets no traffic, from a Kubernetes Service or, in
+  Compose, from dependents waiting for `service_healthy`, until the database is back. Hikari reconnects by itself.
+  The cost: a database outage takes all instances of that one service out of rotation, which only changes the error
+  callers see (no endpoint instead of a 500 after a timeout).
+- **Readiness excludes** user-service's JWKS (order/product verify cached keys, and only new key IDs need
+  user-service), order-service's payment circuit breaker (a payment outage fails new payments, not reads), and,
+  for the gateway, the services behind it (a down service fails only its own routes).
+- Boot validates group membership at startup, so a group naming a missing contributor (e.g. `db` without a
+  DataSource) stops the application instead of being silently ignored.
+- `HealthProbesTest` in each service loads these groups from the main `application.yaml`. It checks membership and,
+  for the database services, that a failing database check makes readiness 503 while liveness stays 200. Without
+  `db` in readiness, the user-service test fails.
+
+**Compose health checks** use only what each image contains:
+
+| Service | Check | Tool in the image | Start window |
+|---|---|---|---|
+| postgres | `pg_isready --host=127.0.0.1` | `pg_isready` | 60 s, checked every 1 s |
+| prometheus, alertmanager | `wget --spider /-/ready` | BusyBox `wget` | 30 s, every 1 s |
+| tempo | `wget --spider /ready` (ready about 15 s after start, once the ingester joined its ring) | BusyBox `wget` | 60 s, every 2 s |
+| grafana | `wget --spider /api/health` | BusyBox `wget` | 60 s, every 1 s |
+| user, order, product, api-gateway | readiness over bash `/dev/tcp` (D9) | `bash` | 90 s, every 2 s |
+| loki, otel-collector | none: distroless, no shell or HTTP client | – | – |
+
+Postgres is checked over TCP, because on a fresh volume the image first runs a temporary socket-only server for
+initialization, which a socket check would already report as ready. For Loki and the Collector, check from the host:
+`curl localhost:3100/ready` and `curl localhost:13133`.
+
+**Startup dependencies:**
+
+| Service | Waits for | Why |
+|---|---|---|
+| postgres-init | postgres `service_healthy` | creates roles and databases |
+| user, order, product | postgres-init `service_completed_successfully`; otel-collector `service_started` | Flyway needs its database and role. The Collector isn't needed to start: the agent exports asynchronously and retries |
+| api-gateway | user, order, product `service_healthy` | routes to them |
+| otel-collector | tempo, prometheus `service_healthy`; loki `service_started` (no check possible) | the first exports don't fail; the exporters retry anyway |
+| tempo | tempo-init `service_completed_successfully` | volume ownership |
+| grafana | prometheus, tempo, loki `service_started` | it queries data sources on demand, so health isn't needed |
+
+order- and product-service don't wait for user-service: they fetch JWKS on the first authenticated request.
+
+**Confirming readiness with `--wait`:**
+
+```bash
+docker compose -f docker-compose.yml -f compose.app.yml up -d --build --wait --wait-timeout 300
+```
+
+- Returns 0 once every service with a health check is healthy, every one-shot job (`postgres-init`, `tempo-init`)
+  has completed, and the rest are running.
+- Returns non-zero when a service turns unhealthy or exits, or when the timeout passes. It never waits without a
+  limit; without `--wait-timeout` it waits as long as the health checks allow, which is bounded too (start window
+  plus 3 failed checks).
+- It fails at once on a container that is *currently* unhealthy, e.g. right after a dependency recovered. Rerun it
+  after one check interval (10 s).
+- Works the same for the infrastructure alone (`docker compose up -d --wait`). In CI, `--wait` is the readiness gate.
+
+**Verified (2026-12-11), from a clean environment:** a separate Compose project with new, empty volumes, and images
+rebuilt.
+- **Startup:** `up -d --wait` returned 0 after 45 s, every service healthy. The Collector started once Tempo and
+  Prometheus were healthy, and the gateway once the three services were. The smoke test passed, and telemetry for
+  all four services reached Prometheus, Loki and Tempo.
+- **Database stopped:**
+  - user, order and product went to readiness 503 at once, with liveness staying 200; the gateway stayed ready.
+  - Docker marked the three unhealthy after about 60 s and didn't restart them.
+  - Requests that needed a database failed (the gateway returned 504).
+  - After Postgres came back, the services were ready again within 8 s, and `up --wait` passed one interval later.
+- **Failed start:** user-service recreated without a database exited and restarted (`restart: on-failure`), and
+  `up --wait --wait-timeout 60` failed after 7 s instead of hanging. Once Postgres was back, it was healthy within
+  9 s.
+
+**Kubernetes mapping** (for a future deployment; Docker ignores liveness):
+
+| Kubernetes probe | Endpoint | Suggested settings |
+|---|---|---|
+| `startupProbe` | `/actuator/health/liveness` | `periodSeconds: 2`, `failureThreshold: 45` (90 s, like the Compose start window) |
+| `livenessProbe` | `/actuator/health/liveness` | `periodSeconds: 10`, `failureThreshold: 3` |
+| `readinessProbe` | `/actuator/health/readiness` | `periodSeconds: 10`, `failureThreshold: 3` |
+
+The probe paths are public (`app.security.public-paths`), served on the application port, and need no
+Kubernetes-specific configuration. Boot also enables them automatically when it detects Kubernetes.
+
 ---
 
 ## 5. Implementation decisions
@@ -563,7 +661,7 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D6 | **The image build doesn't run tests** | Tests run in `./gradlew build` (host/CI); Testcontainers would need Docker inside the build | Run the H2 tests in the build stage (`-x` only the integration tests): slower images, duplicate CI work |
 | D7 | **Configure containers through environment variables only, with `${VAR:host-default}` placeholders in `application.yaml`; no `docker` Spring profile** (implemented in step 0) | Containers differ from host runs only in *where* things are (`postgres`, `user-service`, `otel-collector`), which is exactly what variables are for. The same image then runs in Compose, Kubernetes or anywhere else; a `docker` profile would hard-code Compose host names into the image and add an `application-docker.yaml` per service to keep in sync. The OTLP endpoint isn't Spring configuration at all (agent: `OTEL_EXPORTER_OTLP_ENDPOINT`). Revisit if a container-only *behaviour* difference appears (e.g. different pool sizes or logging) | `application-docker.yaml` per service activated by `SPRING_PROFILES_ACTIVE=docker`; `SPRING_DATASOURCE_URL` repeated per container (before step 0) |
 | D8 | **Service names through Docker DNS on four purpose-built networks (`apps`, `data`, `telemetry`, `monitoring`); every published port on `127.0.0.1`** (implemented, 4.5; originally one network with the gateway on all interfaces) | Each container reaches only what it talks to; nothing is reachable from the LAN, including Postgres with dev passwords; same URLs as the `http/` environments | One `default` network (no isolation); no published service ports (breaks the `direct` environment and Swagger UI on `:8083`); `internal: true` networks (breaks the published ports and order-service's internet access) |
-| D9 | **Healthchecks on `/actuator/health/readiness` with a `bash` `/dev/tcp` probe; gateway waits for `service_healthy`** | No extra packages (C6); readiness excludes the payment circuit breaker (2.6) | Install `curl` (larger image, more CVEs); a Java-based probe (JVM start cost every 10s) |
+| D9 | **Compose healthchecks on `/actuator/health/readiness` with a `bash` `/dev/tcp` probe; explicit probe groups: liveness = process only, readiness = process + own database; `service_healthy`/`service_completed_successfully` dependencies; infrastructure checks with the images' own tools** (implemented, 4.6) | No extra packages (C6); liveness can't cause restart storms; readiness reflects whether the service can serve; startup order without sleeps and bounded by the health checks | Install `curl` (larger image, more CVEs); a Java-based probe (JVM start cost every 10s); database in liveness (restarts don't fix a database outage); readiness without the database (traffic to instances that can only fail); sidecar healthchecks for Loki and the Collector (an extra container per service for little gain) |
 | D10 | **Run hardening: non-root UID 10001, read-only root filesystem + `tmpfs /tmp`, `init: true`, `stop_grace_period: 40s`, `mem_limit` + `MaxRAMPercentage=75`, `ExitOnOutOfMemoryError`** | Matches 2.4 (only `/tmp` is written), clean shutdown (C9), predictable memory (C10), and a crashed JVM is restarted instead of limping on | Defaults (root, writable FS): needlessly weaker |
 | D11 | **Secrets only from the environment** (`ANTHROPIC_API_KEY`, JWT keys, DB passwords from the host shell or a git-ignored `.env`); add `.env` to `.gitignore` | Same model as today; nothing sensitive in images or Git | Compose `secrets:` files: better for shared hosts, but Spring reads them only with extra config (`configtree:`). A candidate for the production setup |
 | D12 | **Keep `JWT_ISSUER=http://localhost:8081` in containers** | It is a claim value, not a URL that gets called; changing it means changing it in every service and for every client at once | Set it to `http://user-service:8081`: purely cosmetic and breaks tokens issued by a host-run user-service |

@@ -7,6 +7,11 @@
 # on networks that hold only the services that talk to each other (data, telemetry, monitoring; compose.app.yml adds
 # apps). Every published port is bound to 127.0.0.1: it exists for host-run services (Postgres, OTLP) or for
 # developer access (UIs, APIs), never for container-to-container traffic, and nothing is reachable from the LAN.
+#
+# Health checks (docs/dockerization.md, section 4.6) use only tools that exist in each image (pg_isready, BusyBox
+# wget). Loki and the Collector are distroless, without any shell or client, so they have none; nothing waits for
+# their health. Every check has a bounded start window, so `docker compose up -d --wait --wait-timeout <s>` either
+# reports everything healthy or fails; there are no sleeps.
 services:
 
   # Admin account only (used by postgres-init). The services log in with their own roles below.
@@ -21,10 +26,14 @@ services:
     networks: [ data ]
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    # TCP, not the socket: on a fresh volume the image first runs a temporary socket-only server for initialization,
+    # which a socket check would already report as ready.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U observability -d observability"]
+      test: [ "CMD", "pg_isready", "--host=127.0.0.1", "--username=observability", "--dbname=observability" ]
       interval: 5s
       timeout: 5s
+      start_period: 60s
+      start_interval: 1s
       retries: 5
 
   # Creates the per-service roles and databases (user_service/user_db, order_service/order_db,
@@ -74,6 +83,13 @@ services:
     networks: [ monitoring ]
     extra_hosts:
       - "host.docker.internal:host-gateway" # the 'macbook' scrape job: node_exporter on the host
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:9090/-/ready" ]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 1s
+      retries: 3
 
   alertmanager:
     image: prom/alertmanager:v0.27.0
@@ -82,6 +98,13 @@ services:
     ports:
       - "127.0.0.1:9093:9093" # UI; Prometheus uses alertmanager:9093
     networks: [ monitoring ]
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:9093/-/ready" ]
+      interval: 10s
+      timeout: 3s
+      start_period: 30s
+      start_interval: 1s
+      retries: 3
 
   # Tempo runs as UID 10001, but a fresh named volume is root-owned, so fix
   # ownership once before Tempo starts (pattern from Grafana's Tempo examples).
@@ -105,6 +128,14 @@ services:
     ports:
       - "127.0.0.1:3200:3200" # query API for curl; Grafana uses tempo:3200, the collector tempo:4318 (not published)
     networks: [ monitoring ]
+    # /ready turns 200 once the ingester has joined its ring, which takes about 15s after start.
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3200/ready" ]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      start_interval: 2s
+      retries: 3
 
   # Log storage. Distroless image (no shell/wget), so no in-container healthcheck;
   # readiness is http://localhost:3100/ready and Prometheus scrapes its /metrics.
@@ -139,10 +170,15 @@ services:
       resources:
         limits:
           memory: 512m
+    # The backends it exports to: started healthy, so the first exports don't fail. Loki has no healthcheck (see top);
+    # the exporters retry anyway, so a slow Loki only delays the first logs.
     depends_on:
-      - tempo
-      - prometheus
-      - loki
+      tempo:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
 
   grafana:
     image: grafana/grafana:11.2.0
@@ -157,6 +193,14 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     networks: [ monitoring ]
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3000/api/health" ]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      start_interval: 1s
+      retries: 3
+    # Only the start order: Grafana queries its data sources on demand, so it needn't wait for them to be healthy.
     depends_on:
       - prometheus
       - tempo

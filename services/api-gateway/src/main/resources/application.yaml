@@ -45,6 +45,14 @@ management:
     health:
       probes:
         enabled: true
+      # Probe groups (Kubernetes liveness/readiness/startup probes and the Compose healthcheck use them). The gateway
+      # owns no data and routes per path, so neither group includes the services behind it: one service being down
+      # makes only its routes fail, and the gateway keeps routing the rest.
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
 
 logging:
   structured:

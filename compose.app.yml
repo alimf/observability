@@ -27,6 +27,8 @@ x-app: &app
     - /tmp:exec                   # exec: Netty extracts and loads its native transport library from /tmp
   stop_grace_period: 40s          # more than Spring's 30s graceful-shutdown phase
   restart: on-failure             # e.g. after -XX:+ExitOnOutOfMemoryError
+  # Started, not healthy: the Collector has no healthcheck (distroless), and none is needed. The agent exports
+  # asynchronously and retries, and liveness never depends on telemetry.
   depends_on: &app-depends-on
     otel-collector:
       condition: service_started
@@ -41,7 +43,11 @@ x-app-environment: &app-environment
   OTEL_TRACES_SAMPLER:
   OTEL_TRACES_SAMPLER_ARG:
 
-# Readiness over bash's /dev/tcp: the runtime image has no curl or wget (docs/dockerization.md, D9).
+# Readiness over bash's /dev/tcp: the runtime image has no curl or wget (docs/dockerization.md, D9 and 4.6).
+# Readiness (not liveness), because dependents start only once the service can serve requests. For the three
+# services that own a database it includes the database. Docker doesn't restart unhealthy containers. A Kubernetes
+# deployment would use /actuator/health/liveness for its liveness and startup probes, and readiness for traffic.
+# Bounded: unhealthy at the latest 90s + 3 x 10s after start, so `up --wait` and dependents never wait forever.
 x-healthcheck: &healthcheck
   interval: 10s
   timeout: 3s

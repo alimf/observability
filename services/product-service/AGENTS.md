@@ -146,6 +146,8 @@ automatically, but it's a new dependency and needs approval first.
   lifecycle, paging. Tokens go through the application's real `roles` → `ROLE_*` converter (spring-security-test's
   `jwt()` alone only maps `scope`).
 - `OpenApiDocumentationTest`: the document is public, lists the operations, secures admin ones, uses `Problem`.
+- `HealthProbesTest`: the probe groups from the main `application.yaml`; a failing database check makes readiness 503
+  while liveness stays 200.
 - `StartupTest`: health and probes are open; non-public API paths require a token (`401 UNAUTHENTICATED`); unknown
   paths give a ProblemDetail `404`; `X-Request-Id` is echoed; Flyway owns `product_schema`.
 - The test `application.yaml` shadows the main one. It uses H2 in PostgreSQL mode, with the same Flyway schema

@@ -162,6 +162,12 @@ changing the module. Summary:
   Add a new variable to `application.yaml`, `.env.example` and the README table together. Port variables end in
   `_HTTP_PORT`, never `<SERVICE>_PORT` (Kubernetes sets those). There is no Docker Spring profile: containers differ
   only in host names, which are plain variables (`docs/dockerization.md`).
+- **Health probes**: each service's `management.endpoint.health.group.*` defines `liveness` (the process only, never an
+  external system) and `readiness` (plus the service's own `db`; nothing else). Compose healthchecks use readiness;
+  Kubernetes would use liveness for liveness and startup probes. Don't add a downstream service, the Collector or a
+  circuit breaker to either group (`docs/dockerization.md` 4.6). `HealthProbesTest` in each service guards this.
+  Compose healthchecks may only use tools that exist in the image; keep them bounded (`start_period`, `retries`) and
+  express ordering with `depends_on` conditions, never sleeps.
 - **JWT contract**: `JWT_ISSUER` and `JWT_AUDIENCE` must be identical in user-service (`app.jwt.*`) and every resource
   server (`spring.security.oauth2.resourceserver.jwt.issuer-uri/audiences`), and tokens carry roles in the `roles` claim
   that `libs/common` maps to `ROLE_*`.
