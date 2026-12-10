@@ -2,12 +2,13 @@
 
 The prompts typed into AI coding agents while building this project, one file per session, oldest first.
 Slash commands (`/init`, ...) and `!` shell commands are listed too, marked as commands. Git operations
-(`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ...) are left out.
+(`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ..., perhaps after
+a short follow-up like "yes fix the test, then commit and push") are left out.
 
 New prompts are appended automatically by a Claude Code hook (`.claude/settings.json` →
 `scripts/prompts.py record`). Don't edit these files by hand; see the "Prompt log" convention in `AGENTS.md`.
 
-33 prompts in 8 sessions.
+31 prompts in 8 sessions.
 
 | Date | Session | Prompts | First prompt |
 |---|---|---|---|
@@ -16,7 +17,7 @@ New prompts are appended automatically by a Claude Code hook (`.claude/settings.
 | 2026-12-05 | [cd75a0b8](2026-12-05-cd75a0b8.md) | 3 | read the project create file named PLAN.md add next 10 things to be implemented to make... |
 | 2026-12-06 | [1da0c021](2026-12-06-1da0c021.md) | 0 | /model |
 | 2026-12-06 | [f2a8405b](2026-12-06-f2a8405b.md) | 0 | /logout |
-| 2026-12-08 | [c5287881](2026-12-08-c5287881.md) | 10 | want to upgrade spring boot latest stable version, so I can use spring ai latest featur... |
+| 2026-12-08 | [c5287881](2026-12-08-c5287881.md) | 8 | want to upgrade spring boot latest stable version, so I can use spring ai latest featur... |
 | 2026-12-09 | [ca26e0b3](2026-12-09-ca26e0b3.md) | 10 | think like solution archtecht in software industry. Add some convention that should be ... |
 | 2026-12-10 | [6f2fcc7b](2026-12-10-6f2fcc7b.md) | 6 | modify the process not include git operation related prompts or command to prompts folder |
 
