@@ -2,6 +2,11 @@
 # order-service :8082, product-service :8083), which you run separately with `./gradlew :services:<name>:bootRun`.
 # They push traces, metrics and logs over OTLP (via the OpenTelemetry Java agent) to the collector on :4318.
 # Variables like ${USER_DB_PASSWORD} come from the shell or a git-ignored .env next to this file (see .env.example).
+#
+# Networking (docs/dockerization.md, section 4.5): containers find each other by service name through Docker's DNS,
+# on networks that hold only the services that talk to each other (data, telemetry, monitoring; compose.app.yml adds
+# apps). Every published port is bound to 127.0.0.1: it exists for host-run services (Postgres, OTLP) or for
+# developer access (UIs, APIs), never for container-to-container traffic, and nothing is reachable from the LAN.
 services:
 
   # Admin account only (used by postgres-init). The services log in with their own roles below.
@@ -12,7 +17,8 @@ services:
       POSTGRES_USER: observability
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-observability}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432" # host-run services (bootRun) and psql; containers use postgres:5432
+    networks: [ data ]
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -48,6 +54,7 @@ services:
       - /init/init-databases.sql
     volumes:
       - ./deploy/postgres/init-databases.sql:/init/init-databases.sql:ro
+    networks: [ data ]
     restart: "no"
 
   prometheus:
@@ -63,16 +70,18 @@ services:
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus-data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090" # UI and query API
+    networks: [ monitoring ]
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - "host.docker.internal:host-gateway" # the 'macbook' scrape job: node_exporter on the host
 
   alertmanager:
     image: prom/alertmanager:v0.27.0
     volumes:
       - ./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
     ports:
-      - "9093:9093"
+      - "127.0.0.1:9093:9093" # UI; Prometheus uses alertmanager:9093
+    networks: [ monitoring ]
 
   # Tempo runs as UID 10001, but a fresh named volume is root-owned, so fix
   # ownership once before Tempo starts (pattern from Grafana's Tempo examples).
@@ -80,6 +89,7 @@ services:
     image: grafana/tempo:2.6.1
     user: root
     entrypoint: [ "chown", "10001:10001", "/tmp/tempo" ]
+    network_mode: none # only touches its volume
     volumes:
       - tempo-data:/tmp/tempo
 
@@ -93,7 +103,8 @@ services:
       - ./deploy/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
       - tempo-data:/tmp/tempo
     ports:
-      - "3200:3200" # Tempo query API (OTLP :4318 is only reachable by the collector)
+      - "127.0.0.1:3200:3200" # query API for curl; Grafana uses tempo:3200, the collector tempo:4318 (not published)
+    networks: [ monitoring ]
 
   # Log storage. Distroless image (no shell/wget), so no in-container healthcheck;
   # readiness is http://localhost:3100/ready and Prometheus scrapes its /metrics.
@@ -105,6 +116,7 @@ services:
       - loki-data:/loki
     ports:
       - "127.0.0.1:3100:3100" # host access for curl/logcli only; containers use loki:3100
+    networks: [ monitoring ]
     deploy:
       resources:
         limits:
@@ -117,10 +129,12 @@ services:
     command: [ "--config=/etc/otelcol/config.yaml" ]
     volumes:
       - ./deploy/otel/collector.yaml:/etc/otelcol/config.yaml:ro
+    # Containerized services reach otel-collector:4318 on the telemetry network. Only OTLP over HTTP is published,
+    # for host-run services; the agent doesn't use gRPC (:4317 still listens for containers on the network).
     ports:
-      - "4317:4317" # OTLP gRPC
-      - "4318:4318" # OTLP HTTP
+      - "127.0.0.1:4318:4318" # OTLP HTTP from host-run services
       - "127.0.0.1:13133:13133" # health_check
+    networks: [ telemetry, monitoring ]
     deploy:
       resources:
         limits:
@@ -141,11 +155,22 @@ services:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+    networks: [ monitoring ]
     depends_on:
       - prometheus
       - tempo
       - loki
+
+# Each network holds only services that talk to each other, so a container can't even resolve the rest:
+#   data        Postgres, postgres-init and (compose.app.yml) the services that own a database
+#   telemetry   the OTel Collector's intake; (compose.app.yml) every service sends OTLP here
+#   monitoring  the Collector and the backends: Prometheus, Alertmanager, Tempo, Loki, Grafana
+# None is `internal`: Postgres and the Collector publish ports for host-run services, which needs a routable network.
+networks:
+  data:
+  telemetry:
+  monitoring:
 
 volumes:
   postgres-data:

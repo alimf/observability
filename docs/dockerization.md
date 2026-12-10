@@ -4,8 +4,9 @@
 
 **Progress:** steps 0–5 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
 `.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
-(section 4.2); `compose.app.yml` for running the services in Compose (section 4.3). Sections 1–3 describe the state
-*before* them; where that changed, the text says so.
+(section 4.2); `compose.app.yml` for running the services in Compose (section 4.3); separate networks and
+loopback-only ports (section 4.5). Sections 1–3 describe the state *before* them; where that changed, the text says
+so.
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
 
@@ -133,8 +134,8 @@ unchanged (D7).
 |---|---|---|
 | 8080 | api-gateway | the public entry point |
 | 8081, 8082, 8083 | user, order, product service | called directly by the `direct` environment in `http/`, and by Swagger UI at `:8083/swagger-ui.html` |
-| 5432 | postgres | published on all interfaces with dev passwords |
-| 4317 / 4318 | collector OTLP gRPC / HTTP | host-run services push to `localhost:4318` |
+| 5432 | postgres | published on all interfaces with dev passwords (now `127.0.0.1` only, see 4.5) |
+| 4317 / 4318 | collector OTLP gRPC / HTTP | host-run services push to `localhost:4318` (4317 is no longer published, see 4.5) |
 | 13133 | collector health (loopback only) | |
 | 9090, 9093, 3200, 3100, 3000 | Prometheus, Alertmanager, Tempo, Loki (loopback), Grafana | |
 
@@ -229,8 +230,9 @@ Points to watch:
   come from the environment at runtime.
 - **Root:** the `eclipse-temurin` images run as root by default (checked: `uid=0`). The services need no privileges
   and listen on ports above 1024.
-- Dev-only exposure already present: PostgreSQL on all interfaces with default passwords, and Grafana anonymous
-  viewer with the default admin. These are unchanged and acceptable for local use only.
+- Dev-only exposure already present: PostgreSQL on all interfaces with default passwords (fixed: every port is
+  loopback-only since 4.5), and Grafana's anonymous viewer with the default admin (unchanged; acceptable for local use
+  only).
 
 ---
 
@@ -261,7 +263,7 @@ Points to watch:
 ```mermaid
 flowchart LR
     dev["Developer / http/*.http"] -- ":8080" --> gw
-    subgraph net["Compose network 'default'"]
+    subgraph net["Compose networks (see 4.5)"]
         subgraph apps["compose.app.yml (opt-in)"]
             gw["api-gateway"]
             us["user-service"]
@@ -410,7 +412,7 @@ passed through: a value meant for host runs would replace the image's memory set
 | user-service | `127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}` | `postgres-init` completed, `otel-collector` started | 512m |
 | order-service | `127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}` | same | 768m (Spring AI) |
 | product-service | `127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}` | same | 512m |
-| api-gateway | `${API_GATEWAY_HTTP_PORT:-8080}` (all interfaces) | the three services healthy, `otel-collector` started | 384m |
+| api-gateway | `127.0.0.1:${API_GATEWAY_HTTP_PORT:-8080}` (all interfaces until 4.5) | the three services healthy, `otel-collector` started | 384m |
 
 All four share an `x-app` anchor:
 - `init: true` and `stop_grace_period: 40s`;
@@ -446,6 +448,105 @@ Plain `docker compose up -d` still starts exactly the infrastructure.
   the containers publish the same ports.
 - Grafana dashboards, alerts and Loki queries: same `service.name`, same metric names.
 
+### 4.5 Networking and port exposure
+
+Implemented after step 5. Containers find each other by **service name through Docker's DNS**. There are no
+container IPs, no `container_name`, no `network_mode: host` and no links. They sit on four networks, each holding
+only the services that talk to each other. A container can't even resolve a name outside its networks.
+
+```mermaid
+flowchart LR
+    host["Host: browser, curl, http/, bootRun"]
+    subgraph apps["apps (compose.app.yml)"]
+        gw["api-gateway"]
+    end
+    subgraph svc["user / order / product service"]
+        us["services"]
+    end
+    subgraph data["data"]
+        pg[("postgres")]
+        init["postgres-init"]
+    end
+    subgraph telemetry["telemetry"]
+        col["otel-collector"]
+    end
+    subgraph monitoring["monitoring"]
+        prom["prometheus"] --> am["alertmanager"]
+        tempo["tempo"]
+        loki["loki"]
+        graf["grafana"]
+    end
+    gw -- "apps: http://<service>:808x" --> us
+    us -- "apps: JWKS user-service:8081" --> us
+    us -- "data: postgres:5432" --> pg
+    init -- "data" --> pg
+    gw & us -- "telemetry: otel-collector:4318" --> col
+    col -- "monitoring" --> tempo & prom & loki
+    graf -- "monitoring" --> prom & tempo & loki
+    host -. "127.0.0.1 published ports" .-> gw & us & pg & col & graf
+```
+
+| Network | Defined in | Members | Carries |
+|---|---|---|---|
+| `apps` | `compose.app.yml` | api-gateway, user-, order-, product-service | gateway routes, JWKS (order/product → user), and order-service's outbound internet (Anthropic API) |
+| `data` | `docker-compose.yml` | postgres, postgres-init, user-, order-, product-service | JDBC, database setup |
+| `telemetry` | `docker-compose.yml` | otel-collector, all four services | OTLP intake (`otel-collector:4318`) |
+| `monitoring` | `docker-compose.yml` | otel-collector, prometheus, alertmanager, tempo, loki, grafana | collector → backends, Grafana → backends, Prometheus → Alertmanager |
+| none | | tempo-init (`network_mode: none`) | only chowns its volume |
+
+What this isolates:
+- The gateway can't reach Postgres (it has no data network).
+- No service can reach Prometheus, Loki, Tempo, Grafana or Alertmanager, only the Collector's intake.
+- The monitoring backends can reach neither Postgres nor the services.
+- The Collector is the only bridge between `telemetry` and `monitoring`, and it reaches only the backends.
+
+None of the networks is `internal: true`. Postgres and the Collector publish ports for host-run services, which needs
+a network with a gateway. order-service needs the internet for the Anthropic API.
+
+**Published ports: all on `127.0.0.1`.** They exist for host-run services and for developer access, never for
+container-to-container traffic, and none is reachable from the LAN (checked against the machine's LAN address).
+
+| Host port | Service | Needed for |
+|---|---|---|
+| 8080 | api-gateway | the API entry point (http/ `gateway` environment, README examples) |
+| 8081, 8082, 8083 | user-, order-, product-service | http/ `direct` environment, Swagger UI on 8083, debugging; the mixed mode's host-run gateway |
+| 5432 | postgres | host-run services, psql/IDE |
+| 4318 | otel-collector | OTLP/HTTP from host-run services |
+| 13133 | otel-collector | health check |
+| 3000 | grafana | UI |
+| 9090, 9093 | prometheus, alertmanager | UIs and APIs |
+| 3200, 3100 | tempo, loki | query APIs for curl/logcli (Grafana uses the network) |
+
+Not published: the Collector's OTLP gRPC port 4317 (the agent uses HTTP; containers can still use
+`otel-collector:4317`), Tempo's OTLP receivers, and `postgres-init`/`tempo-init`.
+
+The one outbound path to the host is Prometheus' `macbook` scrape job (`host.docker.internal:9100`, node_exporter
+on the developer's machine), through `extra_hosts: host-gateway`. That is a host name, not host networking.
+
+Changes from before:
+- every published port was moved to `127.0.0.1`: Postgres, the Collector, Prometheus, Alertmanager, Tempo, Grafana
+  and the gateway had been on all interfaces, so Postgres with its dev passwords was reachable from the LAN;
+- 4317 is no longer published;
+- the single `default` network became four;
+- `tempo-init` has no network.
+
+To make the gateway or Grafana reachable from another device, change its port mapping to `"8080:8080"` locally.
+
+Verified (2026-12-11), all containerized:
+- **Required paths work:**
+  - the smoke test through the gateway;
+  - product-service validates a real token (403 for a non-admin, so the JWKS fetch from user-service works) and
+    rejects a forged one (401);
+  - all four services appear in Prometheus, Loki and Tempo, and Prometheus lists `alertmanager:9093` as active;
+  - Grafana's Prometheus and Loki data sources report OK, and a Tempo search through Grafana's proxy returns traces;
+  - the `macbook` target is up, and order-service reaches `api.anthropic.com:443`.
+- **Isolation holds:** probes from the service containers and from a throwaway container on each network show exactly
+  the paths in the table above open and the rest blocked (e.g. gateway → postgres, services → prometheus/loki/
+  grafana/tempo/alertmanager, monitoring → postgres/services, data → collector).
+- **Host and mixed modes:** with plain `docker compose up -d` and four `bootRun`s, the same smoke test passes and all
+  four services report telemetry. With user/product in containers and order-service plus the gateway on the host,
+  it passes too.
+
 ---
 
 ## 5. Implementation decisions
@@ -461,7 +562,7 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D5 | **Bake the OTel agent and `agent.properties` into the image; the Gradle task `dockerArtifacts` copies the agent from the `otelAgent` configuration, next to `app.jar`** (implemented) | One place for the agent version (root `build.gradle`); the same telemetry as `bootRun`; the endpoint is overridden by env | Download the agent in the Dockerfile (second copy of the version, needs a checksum); `JAVA_TOOL_OPTIONS` agent mounted from the host (image no longer self-contained) |
 | D6 | **The image build doesn't run tests** | Tests run in `./gradlew build` (host/CI); Testcontainers would need Docker inside the build | Run the H2 tests in the build stage (`-x` only the integration tests): slower images, duplicate CI work |
 | D7 | **Configure containers through environment variables only, with `${VAR:host-default}` placeholders in `application.yaml`; no `docker` Spring profile** (implemented in step 0) | Containers differ from host runs only in *where* things are (`postgres`, `user-service`, `otel-collector`), which is exactly what variables are for. The same image then runs in Compose, Kubernetes or anywhere else; a `docker` profile would hard-code Compose host names into the image and add an `application-docker.yaml` per service to keep in sync. The OTLP endpoint isn't Spring configuration at all (agent: `OTEL_EXPORTER_OTLP_ENDPOINT`). Revisit if a container-only *behaviour* difference appears (e.g. different pool sizes or logging) | `application-docker.yaml` per service activated by `SPRING_PROFILES_ACTIVE=docker`; `SPRING_DATASOURCE_URL` repeated per container (before step 0) |
-| D8 | **One network, service names as hostnames; publish service ports on `127.0.0.1` only (gateway on all interfaces)** | Same URLs as the `http/` environments; nothing but the gateway is exposed beyond the machine | No published service ports: breaks the `direct` environment and Swagger UI on `:8083` |
+| D8 | **Service names through Docker DNS on four purpose-built networks (`apps`, `data`, `telemetry`, `monitoring`); every published port on `127.0.0.1`** (implemented, 4.5; originally one network with the gateway on all interfaces) | Each container reaches only what it talks to; nothing is reachable from the LAN, including Postgres with dev passwords; same URLs as the `http/` environments | One `default` network (no isolation); no published service ports (breaks the `direct` environment and Swagger UI on `:8083`); `internal: true` networks (breaks the published ports and order-service's internet access) |
 | D9 | **Healthchecks on `/actuator/health/readiness` with a `bash` `/dev/tcp` probe; gateway waits for `service_healthy`** | No extra packages (C6); readiness excludes the payment circuit breaker (2.6) | Install `curl` (larger image, more CVEs); a Java-based probe (JVM start cost every 10s) |
 | D10 | **Run hardening: non-root UID 10001, read-only root filesystem + `tmpfs /tmp`, `init: true`, `stop_grace_period: 40s`, `mem_limit` + `MaxRAMPercentage=75`, `ExitOnOutOfMemoryError`** | Matches 2.4 (only `/tmp` is written), clean shutdown (C9), predictable memory (C10), and a crashed JVM is restarted instead of limping on | Defaults (root, writable FS): needlessly weaker |
 | D11 | **Secrets only from the environment** (`ANTHROPIC_API_KEY`, JWT keys, DB passwords from the host shell or a git-ignored `.env`); add `.env` to `.gitignore` | Same model as today; nothing sensitive in images or Git | Compose `secrets:` files: better for shared hosts, but Spring reads them only with extra config (`configtree:`). A candidate for the production setup |
