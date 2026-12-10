@@ -1,14 +1,19 @@
 server:
-  port: 8082
+  # SERVER_PORT works too (Spring relaxed binding). Not *_SERVICE_PORT: Kubernetes sets <SERVICE>_PORT=tcp://... for
+  # every Service, which would collide. ORDER_SERVICE_HTTP_PORT also feeds the URLs other services use by default.
+  port: ${ORDER_SERVICE_HTTP_PORT:8082}
 
 spring:
   application:
     name: order-service
 
+  # Database host/port differ between host runs (localhost) and containers (postgres); the database and schema names
+  # are fixed (deploy/postgres/init-databases.sql, Flyway). The password falls back to the same variable Compose's
+  # postgres-init uses to set it, so one .env configures both. SPRING_DATASOURCE_URL still overrides the whole URL.
   datasource:
-    url: jdbc:postgresql://localhost:5432/order_db?currentSchema=order_schema
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/order_db?currentSchema=order_schema
     username: ${DB_USERNAME:order_service}
-    password: ${DB_PASSWORD:order_service}
+    password: ${DB_PASSWORD:${ORDER_DB_PASSWORD:order_service}}
 
   security:
     oauth2:
@@ -16,7 +21,7 @@ spring:
         jwt:
           # Tokens are issued by user-service and verified locally against its published key set.
           # issuer-uri and audiences are only checked against token claims (no discovery call).
-          jwk-set-uri: ${USER_SERVICE_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+          jwk-set-uri: ${USER_SERVICE_JWKS_URI:http://localhost:${USER_SERVICE_HTTP_PORT:8081}/.well-known/jwks.json}
           issuer-uri: ${JWT_ISSUER:http://localhost:8081}
           audiences: ${JWT_AUDIENCE:observability-api}
 

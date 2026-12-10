@@ -33,7 +33,7 @@ Changing one of these is a breaking change. Update its consumers in the same cha
 | Meter names and attributes, Resilience4j instance names | `deploy/prometheus/alerts.yml`, `deploy/grafana/dashboards/*.json`    |
 | `service.name` / Gradle project names                   | Prometheus `job` label in alerts, Loki `service_name`                 |
 | JWT claims, `JWT_ISSUER`, `JWT_AUDIENCE`                | user-service issuer and every resource server                         |
-| Env vars and `app.*` config keys                        | `application.yaml` defaults, `docker-compose.yml`, README             |
+| Env vars and `app.*` config keys                        | `application.yaml` defaults, `.env.example`, `docker-compose.yml`, README |
 | Applied Flyway migrations                               | never edit one, add a new version                                     |
 
 ## Definition of done

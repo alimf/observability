@@ -76,8 +76,9 @@ automatically, but it's a new dependency and needs approval first.
 - Metrics: one `observability`-style metrics component per feature where needed, meter names `products.*`,
   `prices.*`. Add alerts and dashboard panels in `deploy/` in the same change.
 - Configuration is externalized: everything in `application.yaml` can be overridden by environment variables (Spring
-  relaxed binding, for example `SERVER_PORT`, `SPRING_DATASOURCE_URL`). The documented variables are `DB_USERNAME`,
-  `DB_PASSWORD`, `USER_SERVICE_JWKS_URI`, `JWT_ISSUER`, `JWT_AUDIENCE` and `APP_ENVIRONMENT`.
+  relaxed binding, for example `SERVER_PORT`, `SPRING_DATASOURCE_URL`). The documented variables (README, `.env.example`) are
+  `DB_HOST`, `DB_PORT`, `PRODUCT_DB_PASSWORD` (or per process `DB_USERNAME`/`DB_PASSWORD`), `PRODUCT_SERVICE_HTTP_PORT`,
+  `USER_SERVICE_HTTP_PORT`/`USER_SERVICE_JWKS_URI`, `JWT_ISSUER`, `JWT_AUDIENCE` and `APP_ENVIRONMENT`.
 - This service calls **no other service** except fetching the JWKS (ADR-0004). It never reads Inventory or Order data.
 
 ## Catalogue API (`catalogue.api`, `catalogue.application`)

@@ -213,10 +213,41 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 
 ## Configuration
 
-Each service reads `src/main/resources/application.yaml`. Override with environment variables:
+Each service reads `src/main/resources/application.yaml`, where every environment-specific setting is a variable with
+a host default. Nothing needs to be set to run locally. To change values, copy [`.env.example`](.env.example) to
+`.env` (git-ignored) and edit it. Compose reads `.env` by itself; for `bootRun`, export it into your shell first:
+
+```bash
+cp .env.example .env
+set -a; source .env; set +a
+./gradlew :services:user-service:bootRun
+```
 
 | Variable                                       | Used by     | Default                                              |
 |------------------------------------------------|-------------|------------------------------------------------------|
+| `DB_HOST` / `DB_PORT`                          | user, order, product | `localhost` / `5432`                        |
+| `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` / `PRODUCT_DB_PASSWORD` | Compose and each service | role name (`user_service`, ...). `postgres-init` sets the role password from it, and the service logs in with it |
+| `DB_USERNAME` / `DB_PASSWORD`                  | user, order, product | role name. Per process: overrides the variables above for one service |
+| `SPRING_DATASOURCE_URL`                        | user, order, product | built from `DB_HOST`/`DB_PORT`; overrides the whole JDBC URL |
+| `API_GATEWAY_HTTP_PORT` / `USER_SERVICE_HTTP_PORT` / `ORDER_SERVICE_HTTP_PORT` / `PRODUCT_SERVICE_HTTP_PORT` | each service; the service ports also feed the default URLs below | `8080` / `8081` / `8082` / `8083` |
+| `POSTGRES_ADMIN_PASSWORD`                      | Compose     | `observability` (admin account; applied only when the volume is created) |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | Compose    | `admin` / `admin`                                    |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`           | user        | empty → temporary dev keys                           |
+| `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order, product | `http://localhost:8081` / `observability-api` |
+| `USER_SERVICE_JWKS_URI`                        | order, product | `http://localhost:${USER_SERVICE_HTTP_PORT}/.well-known/jwks.json` |
+| `USER_SERVICE_URL` / `ORDER_SERVICE_URL` / `PRODUCT_SERVICE_URL` | gateway | `http://localhost:${<SERVICE>_HTTP_PORT}` |
+| `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
+| `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
+| `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
+| `APP_ENVIRONMENT`                              | all         | `local` (ECS log field `service.environment`)        |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
+
+Any other Spring property can be set the standard way too (`SERVER_PORT`, `LOGGING_LEVEL_ORG_ALIM=DEBUG`, ...).
+Don't put per-process variables (`SERVER_PORT`, `DB_PASSWORD`, `OTEL_SERVICE_NAME`) into a shared `.env`: they would
+apply to every service started from that shell. Never commit `.env`, keys or other secrets (`.env*`, `secrets/` and
+`*.pem` are git-ignored).
+
+------------------------------------------------|-------------|------------------------------------------------------|
 | `DB_USERNAME` / `DB_PASSWORD`                  | user, order, product | `user_service` / `order_service` / `product_service` (role name = password) |
 | `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` / `PRODUCT_DB_PASSWORD` | Compose | `user_service` / `order_service` / `product_service`; must equal each service's `DB_PASSWORD` |
 | `POSTGRES_ADMIN_PASSWORD`                      | Compose     | `observability` (admin account; applied only when the volume is created) |
@@ -262,7 +293,7 @@ against a real PostgreSQL through Testcontainers. With Docker running they execu
 | Build fails, error unclear                                 | Re-run with `--stacktrace` (or `--info` for full logs).              |
 | Not sure which task to run                                 | `./gradlew tasks` or `./gradlew help --task <task>`                  |
 | `role "order_service" does not exist` / database missing   | Run `docker compose up -d` again: `postgres-init` creates them (keeps data). Check `docker compose logs postgres-init`. |
-| `password authentication failed` for a service role       | Compose `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` and the service's `DB_PASSWORD` differ; align them and re-run `up -d`. |
+| `password authentication failed` for a service role       | The password `postgres-init` set (`USER_DB_PASSWORD`, ...) and the one the service uses differ: `DB_PASSWORD` set for the service, or `.env` not exported into the `bootRun` shell. Align them and re-run `docker compose up -d`. |
 | Tokens rejected after restarting user service              | Temporary keys changed. Log in again, or set `JWT_*_KEY` variables.  |
 | `/chat` returns `503 ASSISTANT_UNAVAILABLE`                | Set `ANTHROPIC_API_KEY` before `bootRun`; the log line names the cause. |
 | Is Loki / the Collector up?                                | `curl localhost:3100/ready` · `curl localhost:13133`                 |

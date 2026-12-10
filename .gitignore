@@ -41,3 +41,13 @@ logs/
 
 ### IntelliJ HTTP Client private environment (secrets)
 http/http-client.private.env.json
+
+### Environment files and secrets (copy .env.example to .env; only the example is versioned)
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.jks

@@ -1,7 +1,10 @@
 # Dockerization: assessment and plan
 
-**Status:** Proposed (2026-12-10). Nothing in this document is implemented yet: no Dockerfile, no change to
-`docker-compose.yml`, no application change. Section 4 is the plan and section 5 lists the decisions to confirm.
+**Status:** Proposed (2026-12-10). Section 4 is the plan and section 5 lists the decisions to confirm.
+
+**Progress:** step 0 of the [implementation plan](#6-implementation-plan) (externalized configuration, `.env.example`,
+ignore rules) is done. Sections 1–3 describe the state *before* it; where that changed, the text says so. No Dockerfile
+and no container services exist yet.
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
 
@@ -118,9 +121,10 @@ Each of these is correct on the host and wrong inside a container, where `localh
 | JWT issuer | `${JWT_ISSUER:http://localhost:8081}` | yes | **Keep as is.** The issuer is only compared with the token's `iss` claim; it is never fetched, because `jwk-set-uri` is set. Changing it means changing it in every service at once (root AGENTS.md, "JWT contract"). |
 | Prometheus scrape job `macbook` | `host.docker.internal:9100` (node_exporter on the developer's machine) | no | Machine-specific; the target is simply down without a host node_exporter. Unrelated to the services. |
 
-The JDBC URLs are the only real gap. Overriding them with `SPRING_DATASOURCE_URL` works without code changes, but
-the service has to repeat the database and schema names. Optionally, a later change could add `DB_HOST`/`DB_PORT`
-placeholders with `localhost`/`5432` defaults, which is backward compatible (decision D7).
+The JDBC URLs were the only real gap. **Done (step 0):** they are now
+`jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/<db>?currentSchema=<schema>`, the ports are
+`<SERVICE>_HTTP_PORT` variables, and the default gateway and JWKS URLs follow those ports. The host defaults are
+unchanged (D7).
 
 ### 2.2 Ports
 
@@ -140,21 +144,26 @@ same time. That's why the containers go into an opt-in profile (decision D2).
 
 | Variable | Services | Default | Container notes |
 |---|---|---|---|
-| `DB_USERNAME`, `DB_PASSWORD` | user, order, product | role name (= password) | must match `USER/ORDER/PRODUCT_DB_PASSWORD` given to `postgres-init` |
-| `SPRING_DATASOURCE_URL` | user, order, product | not set (`localhost` URL) | **required** in containers |
+| `DB_HOST`, `DB_PORT` (step 0) | user, order, product | `localhost`, `5432` | `postgres`, `5432` in containers |
+| `USER/ORDER/PRODUCT_DB_PASSWORD` (step 0: read by the services too) | Compose `postgres-init` and each service | role names | one value sets the role password and the service's login |
+| `DB_USERNAME`, `DB_PASSWORD` | user, order, product | role name | per process; overrides the variable above |
+| `SPRING_DATASOURCE_URL` | user, order, product | built from `DB_HOST`/`DB_PORT` | optional: overrides the whole URL |
+| `API_GATEWAY_HTTP_PORT`, `USER/ORDER/PRODUCT_SERVICE_HTTP_PORT` (step 0) | each service | `8080`–`8083` | not `<SERVICE>_PORT`: Kubernetes sets `<SERVICE>_PORT=tcp://...` for every Service |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` (step 0) | Compose | `admin`, `admin` | |
 | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | user | empty = ephemeral key pair per start | see 2.7 |
 | `JWT_ISSUER`, `JWT_AUDIENCE` | user, order, product | `http://localhost:8081`, `observability-api` | must be identical everywhere |
-| `USER_SERVICE_JWKS_URI` | order, product | `localhost:8081` | **required** in containers |
-| `USER_SERVICE_URL`, `ORDER_SERVICE_URL`, `PRODUCT_SERVICE_URL` | gateway | `localhost:808x` | **required** in containers |
+| `USER_SERVICE_JWKS_URI` | order, product | `localhost:${USER_SERVICE_HTTP_PORT}` | **required** in containers |
+| `USER_SERVICE_URL`, `ORDER_SERVICE_URL`, `PRODUCT_SERVICE_URL` | gateway | `localhost:${<SERVICE>_HTTP_PORT}` | **required** in containers |
 | `ANTHROPIC_API_KEY` | order | empty (chat answers `503 ASSISTANT_UNAVAILABLE`) | secret: pass through from the host, never bake into an image |
 | `ASSISTANT_MODEL`, `ASSISTANT_EFFORT`, `ASSISTANT_CONVERSATION_TTL` | order | `claude-opus-5-5`, `low`, `7d` | optional |
 | `APP_ENVIRONMENT` | all | `local` | ECS log field `service.environment` |
 | `SPRINGDOC_API_DOCS_ENABLED`, `SPRINGDOC_SWAGGER_UI_ENABLED` | product | enabled | optional |
 | `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER(_ARG)` | all (agent) | see `agent.properties` | first two **required** in containers |
-| `POSTGRES_ADMIN_PASSWORD`, `USER_DB_PASSWORD`, `ORDER_DB_PASSWORD`, `PRODUCT_DB_PASSWORD` | Compose | `observability`, role names | already used |
+| `POSTGRES_ADMIN_PASSWORD` | Compose | `observability` | already used |
 
-`.env` isn't in `.gitignore`. Compose reads `.env` automatically, so add the ignore rule before anyone puts
-`ANTHROPIC_API_KEY` or JWT keys there.
+`.env` wasn't in `.gitignore`, although Compose reads `.env` automatically. **Done (step 0):** `.env`, `.env.*`
+(except `.env.example`), `secrets/`, `*.pem`, `*.key`, `*.p12` and `*.jks` are ignored, and `.env.example` documents
+every variable with non-secret defaults.
 
 ### 2.4 Writable directories
 
@@ -374,8 +383,8 @@ services:
     image: observability/order-service:local
     environment:
       <<: *app-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/order_db?currentSchema=order_schema
-      DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}
+      DB_HOST: postgres
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}
       USER_SERVICE_JWKS_URI: http://user-service:8081/.well-known/jwks.json
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports: [ "127.0.0.1:8082:8082" ]
@@ -395,9 +404,9 @@ services:
 
 | Service | Extra environment | `depends_on` | Host port | `mem_limit` |
 |---|---|---|---|---|
-| user-service | `SPRING_DATASOURCE_URL` (user_db), `DB_PASSWORD=${USER_DB_PASSWORD}`, optional `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` | `postgres-init` completed | `127.0.0.1:8081` | 512m |
-| order-service | as above | `postgres-init` completed | `127.0.0.1:8082` | 768m (Spring AI) |
-| product-service | `SPRING_DATASOURCE_URL` (product_db), `DB_PASSWORD=${PRODUCT_DB_PASSWORD}`, `USER_SERVICE_JWKS_URI` | `postgres-init` completed | `127.0.0.1:8083` | 512m |
+| user-service | `DB_HOST=postgres`, `USER_DB_PASSWORD`, optional `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY` | `postgres-init` completed | `127.0.0.1:8081` | 512m |
+| order-service | `DB_HOST=postgres`, `ORDER_DB_PASSWORD`, `USER_SERVICE_JWKS_URI`, `ANTHROPIC_API_KEY` | `postgres-init` completed | `127.0.0.1:8082` | 768m (Spring AI) |
+| product-service | `DB_HOST=postgres`, `PRODUCT_DB_PASSWORD`, `USER_SERVICE_JWKS_URI` | `postgres-init` completed | `127.0.0.1:8083` | 512m |
 | api-gateway | `USER_SERVICE_URL`, `ORDER_SERVICE_URL`, `PRODUCT_SERVICE_URL` (`http://<service>:<port>`) | the three services `service_healthy` | `8080` | 384m |
 
 Everything not listed keeps its default, so behaviour matches a host run: same ports inside the containers, the
@@ -426,7 +435,7 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D4 | **Multi-stage Dockerfile, builder on JDK 21 with a JDK 27 toolchain, on `$BUILDPLATFORM`** | Works around C1/C2 without changing the build; native-speed builds for any target platform | Build the jar on the host and `COPY` it (simpler, but the image is no longer reproducible from source); upgrade Gradle (not yet possible for 27) |
 | D5 | **Bake the OTel agent and `agent.properties` into the image; copy the agent from the `otelAgent` Gradle configuration** | One place for the agent version (root `build.gradle`); the same telemetry as `bootRun`; the endpoint is overridden by env | Download the agent in the Dockerfile (second copy of the version, needs a checksum); `JAVA_TOOL_OPTIONS` agent mounted from the host (image no longer self-contained) |
 | D6 | **The image build doesn't run tests** | Tests run in `./gradlew build` (host/CI); Testcontainers would need Docker inside the build | Run the H2 tests in the build stage (`-x` only the integration tests): slower images, duplicate CI work |
-| D7 | **Configure containers through environment variables only; no application changes in the first step** | Everything is already overridable (`SPRING_DATASOURCE_URL`, `*_URL`, `OTEL_*`). Optional follow-up: `DB_HOST`/`DB_PORT` placeholders in the JDBC URLs (backward-compatible defaults) to avoid repeating database names | Spring profile `docker` with a second `application-docker.yaml` per service: more files to keep in sync |
+| D7 | **Configure containers through environment variables only, with `${VAR:host-default}` placeholders in `application.yaml`; no `docker` Spring profile** (implemented in step 0) | Containers differ from host runs only in *where* things are (`postgres`, `user-service`, `otel-collector`), which is exactly what variables are for. The same image then runs in Compose, Kubernetes or anywhere else; a `docker` profile would hard-code Compose host names into the image and add an `application-docker.yaml` per service to keep in sync. The OTLP endpoint isn't Spring configuration at all (agent: `OTEL_EXPORTER_OTLP_ENDPOINT`). Revisit if a container-only *behaviour* difference appears (e.g. different pool sizes or logging) | `application-docker.yaml` per service activated by `SPRING_PROFILES_ACTIVE=docker`; `SPRING_DATASOURCE_URL` repeated per container (before step 0) |
 | D8 | **One network, service names as hostnames; publish service ports on `127.0.0.1` only (gateway on all interfaces)** | Same URLs as the `http/` environments; nothing but the gateway is exposed beyond the machine | No published service ports: breaks the `direct` environment and Swagger UI on `:8083` |
 | D9 | **Healthchecks on `/actuator/health/readiness` with a `bash` `/dev/tcp` probe; gateway waits for `service_healthy`** | No extra packages (C6); readiness excludes the payment circuit breaker (2.6) | Install `curl` (larger image, more CVEs); a Java-based probe (JVM start cost every 10s) |
 | D10 | **Run hardening: non-root UID 10001, read-only root filesystem + `tmpfs /tmp`, `init: true`, `stop_grace_period: 40s`, `mem_limit` + `MaxRAMPercentage=75`, `ExitOnOutOfMemoryError`** | Matches 2.4 (only `/tmp` is written), clean shutdown (C9), predictable memory (C10), and a crashed JVM is restarted instead of limping on | Defaults (root, writable FS): needlessly weaker |
@@ -441,8 +450,12 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 
 Each step is small, reviewable and keeps the host workflow working. Run `./gradlew build` after each one.
 
+0. **Done: externalized configuration.** `DB_HOST`/`DB_PORT` and `<SERVICE>_HTTP_PORT` placeholders; the services
+   fall back to Compose's `<SERVICE>_DB_PASSWORD`; the default gateway/JWKS URLs follow the ports; Grafana admin
+   credentials are variables; `.env.example`; ignore rules for `.env` and key files. `ApplicationConfigurationTest`
+   in every service checks the host defaults and the overrides. No Spring profile (D7).
 1. **Housekeeping (no behaviour change):** `.dockerignore` (`build/`, `**/build/`, `.gradle/`, `.idea/`, `prompts/`,
-   `http/`, `*.md` except needed docs); `.env` in `.gitignore`; fix the comment drift from C13.
+   `http/`, `*.md` except needed docs, `.env*`, `secrets/`); fix the comment drift from C13.
 2. **Gradle task `copyOtelAgent`** per service: copies the `otelAgent` jar to `build/otel/opentelemetry-javaagent.jar`.
    `bootRun` keeps resolving it as today.
 3. **`Dockerfile`** as in 4.2. Verify: `docker build --build-arg SERVICE=user-service .` for each service, plus a
@@ -455,7 +468,7 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
    - `docker compose stop` shuts down within the grace period, without SIGKILL.
 5. **Docs:** README (Quick start "run everything in containers", the variables in 2.3), root AGENTS.md (commands, the
    `apps` profile, the rule that `OTEL_SERVICE_NAME` = Gradle project name), `http/README.md`.
-6. **Optional follow-ups:** `DB_HOST`/`DB_PORT` placeholders (D7); CI image build and push for both architectures;
+6. **Optional follow-ups:** CI image build and push for both architectures;
    cAdvisor for container metrics (PLAN.md item 6); Class Data Sharing / AOT cache to shorten startup; a `jlink`
    runtime to shrink the image.
 

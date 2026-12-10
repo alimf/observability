@@ -127,6 +127,12 @@ changing the module. Summary:
 
 ### Cross-cutting coupling to keep in sync
 
+- **Externalized configuration**: environment-specific settings are `${VARIABLE:host-default}` placeholders in each
+  `application.yaml` (`DB_HOST`/`DB_PORT`, `<SERVICE>_DB_PASSWORD`, `<SERVICE>_HTTP_PORT`, `*_SERVICE_URL`,
+  `USER_SERVICE_JWKS_URI`), so a host run needs no variables. `.env.example` documents them all; `.env` is git-ignored.
+  Add a new variable to `application.yaml`, `.env.example` and the README table together. Port variables end in
+  `_HTTP_PORT`, never `<SERVICE>_PORT` (Kubernetes sets those). There is no Docker Spring profile: containers differ
+  only in host names, which are plain variables (`docs/dockerization.md`).
 - **JWT contract**: `JWT_ISSUER` and `JWT_AUDIENCE` must be identical in user-service (`app.jwt.*`) and every resource
   server (`spring.security.oauth2.resourceserver.jwt.issuer-uri/audiences`), and tokens carry roles in the `roles` claim
   that `libs/common` maps to `ROLE_*`.
