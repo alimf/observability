@@ -1,6 +1,7 @@
 # Local infrastructure for the microservices (api-gateway :8080, user-service :8081,
 # order-service :8082, product-service :8083), which you run separately with `./gradlew :services:<name>:bootRun`.
 # They push traces, metrics and logs over OTLP (via the OpenTelemetry Java agent) to the collector on :4318.
+# Variables like ${USER_DB_PASSWORD} come from the shell or a git-ignored .env next to this file (see .env.example).
 services:
 
   # Admin account only (used by postgres-init). The services log in with their own roles below.
@@ -23,7 +24,8 @@ services:
   # Creates the per-service roles and databases (user_service/user_db, order_service/order_db,
   # product_service/product_db) and sets their
   # passwords. Runs on every `up` and is idempotent, so it also repairs a volume created before this script existed.
-  # Passwords must match each service's DB_PASSWORD (both default to the role name).
+  # The services read the same USER/ORDER/PRODUCT_DB_PASSWORD variables (unless DB_PASSWORD is set), so one .env
+  # configures both sides. All default to the role name.
   postgres-init:
     image: postgres:16-alpine
     depends_on:
@@ -131,6 +133,8 @@ services:
   grafana:
     image: grafana/grafana:11.2.0
     environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:

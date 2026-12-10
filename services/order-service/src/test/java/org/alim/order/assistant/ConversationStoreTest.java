@@ -26,7 +26,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest
 class ConversationStoreTest {
 
-    private static final Instant NOW = Instant.parse("2026-12-08T10:00:00Z");
+    // Spring AI's session service stamps expiresAt with the real clock, so the store's clock must start from real time
+    // too. A fixed date broke expiredConversationsAreGoneAndCleanedUp once that date was more than a day in the past.
+    private static final Instant NOW = Instant.now();
 
     @Autowired
     private SessionService sessionService;
