@@ -1,19 +1,68 @@
-# Allow-list: the build context holds only what the Gradle build needs, so secrets (.env, keys), local build output,
-# IDE files and docs never reach the builder, and edits to them don't invalidate the build cache.
+# Build context for the root Dockerfile. Measured with `docker build`: about 400 MB and 1,800 files without this
+# file (mostly services/*/build), about 1 MB and 130 files with it.
+#
+# Allow-list: everything is excluded, then only the inputs of the source build are let back in. A new build input
+# (e.g. a root gradle.properties or a version catalog under gradle/) must be added here, or the source build
+# can't see it. Secrets, Git metadata, IDE files, caches, reports, docs, compose and monitoring config
+# (deploy/, except agent.properties) stay out, and editing them doesn't invalidate the build cache.
 *
+
+# Gradle wrapper and build configuration.
+# Intentionally included binary: gradle/wrapper/gradle-wrapper.jar, the committed wrapper that `gradlew` runs
+# (it downloads the Gradle version pinned, with its checksum, in gradle-wrapper.properties).
 !gradlew
-!gradle/wrapper/
+!gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 !settings.gradle
 !build.gradle
+
+# Telemetry configuration that the Gradle task dockerArtifacts packages next to the agent.
 !deploy/otel/agent.properties
+
+# Source of the library and the services (settings.gradle includes every one of them).
 !libs/
 !services/
 
-# Inside the allowed folders: no build output, Gradle state, IDE output, tests or agent docs.
+# Inside libs/ and services/: generated output, caches and test reports (build/ holds jars, classes and
+# test reports; .gradle/ is the project cache; out/ and bin/ are IDE output).
 **/build/
 **/.gradle/
 **/out/
 **/bin/
+# ...but never a source package that happens to be called build, out or bin (same exceptions as .gitignore).
+!**/src/main/**/build/
+!**/src/main/**/out/
+!**/src/main/**/bin/
+
+# Tests, docs and agent instructions: bootJar doesn't need them.
 **/src/test/
 **/*.md
+
+# IDE, editor and OS files.
+**/.idea/
+**/.vscode/
 **/*.iml
+**/*.iws
+**/*.ipr
+**/.classpath
+**/.project
+**/.settings/
+**/.factorypath
+**/.DS_Store
+**/*.swp
+**/*~
+
+# Logs and local secrets, in case one ends up under libs/ or services/.
+**/*.log
+**/logs/
+**/.env
+**/.env.*
+**/secrets/
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+
+# Not covered here: the prebuilt path. `--build-context prebuilt=services/<service>/build/docker` is a separate
+# context, which this file doesn't filter. The Gradle task dockerArtifacts (a Sync) leaves exactly three
+# intentionally included build artifacts there: app.jar, otel/opentelemetry-javaagent.jar and otel/agent.properties.

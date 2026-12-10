@@ -249,7 +249,7 @@ Points to watch:
 | C9 | **Shutdown:** Docker's default stop timeout (10s) is shorter than the 30s graceful shutdown phase | In-flight requests are killed with SIGKILL | `stop_grace_period: 40s`, an exec-form `ENTRYPOINT` so the JVM receives SIGTERM, and `init: true` to reap child processes (D10) |
 | C10 | **Container memory** | The JVM sizes its heap from the container limit; without a limit it may assume the whole Docker VM | Set `mem_limit` per service and `-XX:MaxRAMPercentage=75` (D10) |
 | C11 | **Testcontainers tests inside `docker build`** would need Docker-in-Docker | Image builds would fail or be slow | The image build runs `bootJar` only; tests stay in `./gradlew build` on the host/CI (D6) |
-| C12 | **Large build context** (`build/`, `.gradle/`, `.idea/`, `prompts/`) | Slow builds, cache misses | Add a `.dockerignore` |
+| C12 | **Large build context** (`build/`, `.gradle/`, `.idea/`, `prompts/`) | Slow builds, cache misses | Add a `.dockerignore`. Done: the context went from about 400 MB / 1,800 files (375 MB of it `services/*/build`) to about 1 MB / 130 files; see 4.2 |
 | C13 | Doc/config drift seen during the inspection, not blocking: `collector.yaml` and root AGENTS.md mention `--web.enable-otlp-receiver` (the Prometheus 3 flag), but Compose runs Prometheus 2.54.1 with `--enable-feature=otlp-write-receiver`, which is correct for 2.x. The Loki comment in `docker-compose.yml` says Prometheus scrapes Loki's `/metrics`, but `prometheus.yml` has no such job | Misleading docs | Fix the comments in a separate small change |
 
 ---
@@ -300,8 +300,25 @@ none of the existing services or files changes behaviour.
 ### 4.2 Image (one Dockerfile for all four services)
 
 Implemented in step 3: the root `Dockerfile`, with the service as a build argument. The build context is the
-repository root, because every service needs the root build, `libs/common` and the wrapper; `.dockerignore`
-allow-lists exactly those (no `.env`, keys, build output, docs or tests).
+repository root, because every service needs the root build, `libs/common` and the wrapper.
+
+**Build context (`.dockerignore`).** An allow-list: everything is excluded, then only the wrapper
+(`gradlew`, `gradle/wrapper/gradle-wrapper.{jar,properties}`), `settings.gradle`, `build.gradle`,
+`deploy/otel/agent.properties`, `libs/` and `services/` are let back in. Inside those, build output and test reports
+(`build/`), caches (`.gradle/`), IDE output, tests, Markdown, IDE/OS files, logs and anything secret-looking (`.env*`,
+`secrets/`, `*.pem`, `*.key`, `*.p12`, `*.jks`) stay out. A source package named `build`, `out` or `bin` is kept,
+as in `.gitignore`. Checked by planting such files and listing the context:
+
+| | Context sent to the builder | Files |
+|---|---|---|
+| No `.dockerignore` | about 400 MB (`services/*/build` 375 MB, `.git` 6 MB, `.gradle` 5 MB, `.idea`, `build/`, docs, `prompts/`) | about 1,800 |
+| With it | about 1 MB | about 130 |
+
+Intentionally included build artifacts: only `gradle/wrapper/gradle-wrapper.jar`, the committed wrapper. The prebuilt
+path doesn't read the main context at all (BuildKit sends only the `.dockerignore`). Its `--build-context prebuilt=...`
+is a separate context that the root `.dockerignore` doesn't filter. It holds exactly what `dockerArtifacts` (a `Sync`
+task) puts there: `app.jar`, `otel/opentelemetry-javaagent.jar` and `otel/agent.properties`. A new build input (a root
+`gradle.properties`, a version catalog) must be added to the allow-list, or the source build won't see it.
 
 ```bash
 # From source (default): Gradle runs inside the builder stage.
@@ -349,7 +366,7 @@ Properties of the image:
 
 Measured for user-service: image 194 MB compressed (659 MB unpacked, of which the JRE base is 497 MB); layers:
 dependencies 62 MB, OTel agent 27 MB, application (classes and `libs/common`) 61 KB. A rebuild after a code change
-takes about 10 s and changes only the application layer. The JVM stops on SIGTERM within a second (exit 143). One
+takes about 10 s and, with the build cache, changes only the application layer. The JVM stops on SIGTERM within a second (exit 143). One
 thing to know: when the Collector is unreachable, the agent's final export makes the stop end with exit 137 instead.
 
 ### 4.3 Compose additions (profile `apps`)
@@ -453,7 +470,7 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
    fall back to Compose's `<SERVICE>_DB_PASSWORD`; the default gateway/JWKS URLs follow the ports; Grafana admin
    credentials are variables; `.env.example`; ignore rules for `.env` and key files. `ApplicationConfigurationTest`
    in every service checks the host defaults and the overrides. No Spring profile (D7).
-1. **Done: `.dockerignore`**, as an allow-list of the build inputs. The C13 comment drift is still open.
+1. **Done: `.dockerignore`**, as an allow-list of the build inputs (measurements in 4.2). The C13 comment drift is still open.
 2. **Done: Gradle task `dockerArtifacts`** per service (planned as `copyOtelAgent`): puts `app.jar`, the agent and
    `agent.properties` in `build/docker/`. `bootRun` keeps resolving the agent as before.
 3. **Done: `Dockerfile`** as in 4.2. Verified: all four services build; user-service runs against Compose Postgres
@@ -469,7 +486,10 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
    `apps` profile, the rule that `OTEL_SERVICE_NAME` = Gradle project name), `http/README.md`.
 6. **Optional follow-ups:** CI image build and push for both architectures;
    cAdvisor for container metrics (PLAN.md item 6); Class Data Sharing / AOT cache to shorten startup; a `jlink`
-   runtime to shrink the image.
+   runtime to shrink the image; reproducible layer digests. The files are reproducible, but a build without cache
+   stamps `app.jar` and `otel/` with the build time, so their layers get new digests even when nothing changed (the
+   62 MB dependency layer keeps its 1980 jar timestamps and is reused). Fix with `SOURCE_DATE_EPOCH` and BuildKit's
+   `rewrite-timestamp=true`, or by normalizing timestamps in the `layers` stage.
 
 ---
 
