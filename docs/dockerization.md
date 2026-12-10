@@ -2,9 +2,10 @@
 
 **Status:** Proposed (2026-12-10). Section 4 is the plan and section 5 lists the decisions to confirm.
 
-**Progress:** step 0 of the [implementation plan](#6-implementation-plan) (externalized configuration, `.env.example`,
-ignore rules) is done. Sections 1–3 describe the state *before* it; where that changed, the text says so. No Dockerfile
-and no container services exist yet.
+**Progress:** steps 0–3 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
+`.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
+(section 4.2). Sections 1–3 describe the state *before* them; where that changed, the text says so. Compose doesn't
+run the images yet (step 4).
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
 
@@ -115,9 +116,9 @@ Each of these is correct on the host and wrong inside a container, where `localh
 | `spring.datasource.url` (user, order, product) | `jdbc:postgresql://localhost:5432/<db>?currentSchema=<schema>` | **Only as a whole URL** (`SPRING_DATASOURCE_URL`, relaxed binding); no host/port variable | `jdbc:postgresql://postgres:5432/<db>?currentSchema=<schema>` |
 | `spring.security.oauth2.resourceserver.jwt.jwk-set-uri` (order, product) | `${USER_SERVICE_JWKS_URI:http://localhost:8081/.well-known/jwks.json}` | yes | `http://user-service:8081/.well-known/jwks.json` |
 | Gateway routes | `${USER_SERVICE_URL:http://localhost:8081}`, `${ORDER_SERVICE_URL:…8082}`, `${PRODUCT_SERVICE_URL:…8083}` | yes | `http://user-service:8081`, ... |
-| OTLP endpoint | `otel.exporter.otlp.endpoint=http://localhost:4318` in `deploy/otel/agent.properties` | yes (`OTEL_EXPORTER_OTLP_ENDPOINT`) | `http://otel-collector:4318` |
+| OTLP endpoint | `otel.exporter.otlp.endpoint=http://localhost:4318` in `deploy/otel/agent.properties` (step 3: line removed; the agent's default is the same URL) | yes (`OTEL_EXPORTER_OTLP_ENDPOINT`) | `http://otel-collector:4318` |
 | `service.name` | `OTEL_SERVICE_NAME` set by `bootRun` only | yes (env var) | must be set per container (see 2.6) |
-| `deployment.environment.name` | `local` (agent properties, collector default) | yes (`OTEL_RESOURCE_ATTRIBUTES`) | `local` for Compose (unchanged) |
+| `deployment.environment.name` | `local` (agent properties, collector default; step 3: removed from the agent properties, the Collector's default still applies) | yes (`OTEL_RESOURCE_ATTRIBUTES`) | `local` for Compose (unchanged) |
 | JWT issuer | `${JWT_ISSUER:http://localhost:8081}` | yes | **Keep as is.** The issuer is only compared with the token's `iss` claim; it is never fetched, because `jwk-set-uri` is set. Changing it means changing it in every service at once (root AGENTS.md, "JWT contract"). |
 | Prometheus scrape job `macbook` | `host.docker.internal:9100` (node_exporter on the developer's machine) | no | Machine-specific; the target is simply down without a host node_exporter. Unrelated to the services. |
 
@@ -298,64 +299,58 @@ none of the existing services or files changes behaviour.
 
 ### 4.2 Image (one Dockerfile for all four services)
 
-A single multi-stage `Dockerfile` at the repository root, with the service as a build argument
-(`--build-arg SERVICE=order-service`). The build context must be the root, because every service needs the root
-build, `libs/common` and the wrapper.
+Implemented in step 3: the root `Dockerfile`, with the service as a build argument. The build context is the
+repository root, because every service needs the root build, `libs/common` and the wrapper; `.dockerignore`
+allow-lists exactly those (no `.env`, keys, build output, docs or tests).
 
-```dockerfile
-# Sketch, to be finalized during implementation.
-# syntax=docker/dockerfile:1
+```bash
+# From source (default): Gradle runs inside the builder stage.
+docker build --build-arg SERVICE=user-service -t observability/user-service:local .
 
-# 1. Build once, natively, on the build machine's platform (bytecode doesn't depend on the CPU).
-#    Both JDKs must be the build platform's: a plain COPY --from=<image> would pull the target platform's JDK.
-FROM --platform=$BUILDPLATFORM eclipse-temurin:27-jdk AS jdk27
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS build
-COPY --from=jdk27 /opt/java/openjdk /opt/jdk-27
-WORKDIR /workspace
-COPY gradlew settings.gradle build.gradle ./
-COPY gradle gradle
-COPY libs libs
-COPY services services
-ARG SERVICE
-# Gradle runs on JDK 21 (it can't run on 27) and compiles with the JDK 27 toolchain.
-RUN --mount=type=cache,target=/root/.gradle \
-    ./gradlew --no-daemon \
-      -Porg.gradle.java.installations.paths=/opt/jdk-27 \
-      -Porg.gradle.java.installations.auto-detect=false \
-      :services:${SERVICE}:bootJar :services:${SERVICE}:copyOtelAgent
-# Split the jar into layers (dependencies change less often than the application).
-RUN java_jar=$(ls services/${SERVICE}/build/libs/*.jar | grep -v plain) && \
-    /opt/jdk-27/bin/java -Djarmode=tools -jar "$java_jar" extract --layers --launcher --destination /extracted
+# From a prebuilt jar (for CI): build the artifacts first, then pass their folder as the "prebuilt" context.
+./gradlew :services:user-service:dockerArtifacts
+docker build --build-arg SERVICE=user-service --build-arg ARTIFACTS=prebuilt \
+  --build-context prebuilt=services/user-service/build/docker -t observability/user-service:local .
 
-# 2. Runtime, per target platform.
-FROM eclipse-temurin:27-jre
-RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app
-WORKDIR /app
-ARG SERVICE
-COPY --from=build /extracted/dependencies/ ./
-COPY --from=build /extracted/spring-boot-loader/ ./
-COPY --from=build /extracted/snapshot-dependencies/ ./
-COPY --from=build /extracted/application/ ./
-COPY --from=build /workspace/services/${SERVICE}/build/otel/opentelemetry-javaagent.jar /app/otel/
-COPY deploy/otel/agent.properties /app/otel/agent.properties
-USER 10001:10001
-ENV OTEL_SERVICE_NAME=${SERVICE} \
-    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
-ENTRYPOINT ["java", "-javaagent:/app/otel/opentelemetry-javaagent.jar", \
-            "-Dotel.javaagent.configuration-file=/app/otel/agent.properties", \
-            "org.springframework.boot.loader.launch.JarLauncher"]
+# Optional metadata, normally set by CI.
+docker build ... --build-arg VERSION=1.2.3 --build-arg REVISION=$(git rev-parse HEAD) \
+  --build-arg CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
 ```
 
-Properties of this image:
+Stages:
 
-- **No secrets and no environment-specific values baked in.** `agent.properties` keeps `localhost:4318` as the
-  default; Compose overrides it with `OTEL_EXPORTER_OTLP_ENDPOINT`. The same image works in any environment.
-- **`OTEL_SERVICE_NAME` defaults to the build argument**, i.e. the Gradle project name, which the alerts and
-  dashboards depend on.
-- **Non-root** (UID 10001), JRE only, Ubuntu-based (glibc), multi-arch (`docker buildx build --platform
-  linux/amd64,linux/arm64`).
-- **Layered**, so a code change rebuilds only the `application` layer.
-- **Gradle cache mount** (BuildKit), so repeated builds don't download dependencies again.
+| Stage | Platform | Does |
+|---|---|---|
+| `jdk` | build | Temurin JDK 27: the toolchain for `source-build` and the `java` for `layers` |
+| `source-build` | build | Gradle on JDK 21 with the JDK 27 toolchain (C1, C2) runs `:services:<SERVICE>:dockerArtifacts`, with the Gradle home in a BuildKit cache mount |
+| `source` / `prebuilt` | – | The artifacts: `app.jar`, `otel/opentelemetry-javaagent.jar`, `otel/agent.properties`. `ARTIFACTS` picks one; `prebuilt` is empty unless `--build-context prebuilt=...` replaces it |
+| `layers` | build | `java -Djarmode=tools -jar app.jar extract --layers` (D15) |
+| `runtime` | target | Temurin JRE 27, user `app` (UID 10001), the layers in `/app`, exec-form `ENTRYPOINT` with the agent |
+
+Properties of the image:
+
+- **Both paths share everything after the artifacts**, and the Gradle task that produces them. The jar is
+  reproducible: a host-built and a container-built `app.jar` are byte-identical (checked).
+- **No secrets and no environment-specific values baked in.** `agent.properties` now holds only
+  environment-independent settings (protocol, exporters, export interval, MDC capture). The endpoint and
+  `deployment.environment.name` come from `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_RESOURCE_ATTRIBUTES` at run time;
+  without them the agent's default `http://localhost:4318` and the Collector's default `local` apply, exactly as
+  before for `bootRun`. Application configuration comes from the environment (D7).
+- **`OTEL_SERVICE_NAME` defaults to `SERVICE`**, the Gradle project name, which alerts and dashboards depend on.
+- **`JAVA_TOOL_OPTIONS`** defaults to `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`. Setting it at run time
+  replaces the defaults, so repeat the ones to keep. Arguments to `docker run` go to the application.
+- **Non-root, read-only code**: UID/GID 10001 without home or shell; `/app` belongs to root. Runs with
+  `--read-only --tmpfs /tmp` (checked). No Gradle, sources, JDK tools or build cache in the image.
+- **Pinned bases** (D16): Docker Official Images, by version tag and multi-platform index digest; the Dockerfile
+  frontend is pinned the same way.
+- **OCI labels**: `title`, `description`, `version`, `revision`, `created`, `source`, `url`, `base.name`.
+- **Multi-arch**: the jar is built and unpacked on the build platform; `docker buildx build --platform linux/amd64`
+  on an arm64 machine takes about 20 s more than a native build (checked).
+
+Measured for user-service: image 194 MB compressed (659 MB unpacked, of which the JRE base is 497 MB); layers:
+dependencies 62 MB, OTel agent 27 MB, application (classes and `libs/common`) 61 KB. A rebuild after a code change
+takes about 10 s and changes only the application layer. The JVM stops on SIGTERM within a second (exit 143). One
+thing to know: when the Collector is unreachable, the agent's final export makes the stop end with exit 137 instead.
 
 ### 4.3 Compose additions (profile `apps`)
 
@@ -416,7 +411,9 @@ user-service and by a host-run one look the same, except for the signing key.
 ### 4.4 What stays exactly as it is
 
 - `docker compose up -d` (no profile) starts the same infrastructure as today, nothing more.
-- `bootRun`, `deploy/otel/agent.properties`, every `application.yaml` and their defaults.
+- `bootRun`, every `application.yaml` and their defaults. `deploy/otel/agent.properties` lost its two
+  environment-specific lines in step 3, but they equal the agent's and the Collector's defaults, so `bootRun` sends
+  the same telemetry.
 - The `http/` environments: `gateway` (`:8080`) and `direct` (`:8081`–`:8083`) work against either mode, because
   the containers publish the same ports.
 - Grafana dashboards, alerts and Loki queries: same `service.name`, same metric names.
@@ -432,8 +429,8 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D1 | **Containerize the four services; keep the infrastructure definitions as they are** | They already work and are versioned; only the services are missing | Rewrite the stack (e.g. Helm/k8s) now: out of scope |
 | D2 | **Same `docker-compose.yml`, services in an opt-in `apps` profile** | `docker compose up -d` is unchanged; one file shows the whole system; profiles are built into Compose | Separate `compose.apps.yaml` with `include`/`-f`: more commands to remember, but a fine fallback if the file gets too long |
 | D3 | **Base image `eclipse-temurin:27-jre`** (Ubuntu, glibc), not Alpine or distroless | JDK 27 is available for arm64 and amd64; glibc for Netty's native transport; `bash` for healthchecks. A custom `jlink` runtime can come later | `27-jre-alpine` (musl, Netty caveat); distroless Java (images trail JDK releases and have no shell for healthchecks); Paketo buildpacks via `bootBuildImage` (less control over the agent, JDK 27 support uncertain); Jib (new plugin, needs approval) |
-| D4 | **Multi-stage Dockerfile, builder on JDK 21 with a JDK 27 toolchain, on `$BUILDPLATFORM`** | Works around C1/C2 without changing the build; native-speed builds for any target platform | Build the jar on the host and `COPY` it (simpler, but the image is no longer reproducible from source); upgrade Gradle (not yet possible for 27) |
-| D5 | **Bake the OTel agent and `agent.properties` into the image; copy the agent from the `otelAgent` Gradle configuration** | One place for the agent version (root `build.gradle`); the same telemetry as `bootRun`; the endpoint is overridden by env | Download the agent in the Dockerfile (second copy of the version, needs a checksum); `JAVA_TOOL_OPTIONS` agent mounted from the host (image no longer self-contained) |
+| D4 | **Multi-stage Dockerfile, builder on JDK 21 with a JDK 27 toolchain, on `$BUILDPLATFORM`; a second path takes prebuilt artifacts (`ARTIFACTS=prebuilt` + `--build-context`) and shares the rest** (implemented) | Works around C1/C2 without changing the build; native-speed builds for any target platform. CI that already ran `./gradlew build` can reuse its jar instead of compiling twice | Only build on the host and `COPY` the jar (the image is no longer reproducible from source alone); two Dockerfiles (the runtime part would drift); upgrade Gradle (not yet possible for 27) |
+| D5 | **Bake the OTel agent and `agent.properties` into the image; the Gradle task `dockerArtifacts` copies the agent from the `otelAgent` configuration, next to `app.jar`** (implemented) | One place for the agent version (root `build.gradle`); the same telemetry as `bootRun`; the endpoint is overridden by env | Download the agent in the Dockerfile (second copy of the version, needs a checksum); `JAVA_TOOL_OPTIONS` agent mounted from the host (image no longer self-contained) |
 | D6 | **The image build doesn't run tests** | Tests run in `./gradlew build` (host/CI); Testcontainers would need Docker inside the build | Run the H2 tests in the build stage (`-x` only the integration tests): slower images, duplicate CI work |
 | D7 | **Configure containers through environment variables only, with `${VAR:host-default}` placeholders in `application.yaml`; no `docker` Spring profile** (implemented in step 0) | Containers differ from host runs only in *where* things are (`postgres`, `user-service`, `otel-collector`), which is exactly what variables are for. The same image then runs in Compose, Kubernetes or anywhere else; a `docker` profile would hard-code Compose host names into the image and add an `application-docker.yaml` per service to keep in sync. The OTLP endpoint isn't Spring configuration at all (agent: `OTEL_EXPORTER_OTLP_ENDPOINT`). Revisit if a container-only *behaviour* difference appears (e.g. different pool sizes or logging) | `application-docker.yaml` per service activated by `SPRING_PROFILES_ACTIVE=docker`; `SPRING_DATASOURCE_URL` repeated per container (before step 0) |
 | D8 | **One network, service names as hostnames; publish service ports on `127.0.0.1` only (gateway on all interfaces)** | Same URLs as the `http/` environments; nothing but the gateway is exposed beyond the machine | No published service ports: breaks the `direct` environment and Swagger UI on `:8083` |
@@ -443,6 +440,8 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D12 | **Keep `JWT_ISSUER=http://localhost:8081` in containers** | It is a claim value, not a URL that gets called; changing it means changing it in every service and for every client at once | Set it to `http://user-service:8081`: purely cosmetic and breaks tokens issued by a host-run user-service |
 | D13 | **No Docker log shipping; logs stay on stdout and go to Loki through OTLP** | Already correlated with traces; avoids double ingestion | Loki Docker driver or Promtail/Alloy tailing: duplicates, and loses the OTLP structured metadata |
 | D14 | **Image naming `observability/<service>:local` for Compose builds**; versioned tags and a registry come with CI | Enough for local use; CI tagging (`git describe`, SHA) is a separate step | Push to a registry now: no registry is set up |
+| D15 | **Spring Boot layered extraction** (`extract --layers`, run as `java -jar /app/app.jar`) (implemented) | Measured: a code change rebuilds, pushes and pulls a 61 KB layer instead of a 62 MB jar; the 62 MB dependency and 27 MB agent layers are reused. The extracted form also starts faster than the nested jar and is the layout CDS/AOT caches need (6, optional follow-ups) | Copy the fat jar (one 62 MB layer per change); `--launcher` (the `JarLauncher` layout; no benefit over `java -jar` here) |
+| D16 | **Base images pinned by version tag and index digest** (`eclipse-temurin:27.0.1.1_4-jre-resolute@sha256:...`) (implemented) | Builds are repeatable, and a base image changes only in a reviewed commit. The tag documents the version; the multi-platform index digest still resolves per architecture | Floating tags (`27-jre`): silent changes. Digest only: unreadable. Updates need a manual or bot-driven bump (Renovate/Dependabot can do it) |
 
 ---
 
@@ -454,12 +453,12 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
    fall back to Compose's `<SERVICE>_DB_PASSWORD`; the default gateway/JWKS URLs follow the ports; Grafana admin
    credentials are variables; `.env.example`; ignore rules for `.env` and key files. `ApplicationConfigurationTest`
    in every service checks the host defaults and the overrides. No Spring profile (D7).
-1. **Housekeeping (no behaviour change):** `.dockerignore` (`build/`, `**/build/`, `.gradle/`, `.idea/`, `prompts/`,
-   `http/`, `*.md` except needed docs, `.env*`, `secrets/`); fix the comment drift from C13.
-2. **Gradle task `copyOtelAgent`** per service: copies the `otelAgent` jar to `build/otel/opentelemetry-javaagent.jar`.
-   `bootRun` keeps resolving it as today.
-3. **`Dockerfile`** as in 4.2. Verify: `docker build --build-arg SERVICE=user-service .` for each service, plus a
-   `buildx` amd64 build on the arm64 machine.
+1. **Done: `.dockerignore`**, as an allow-list of the build inputs. The C13 comment drift is still open.
+2. **Done: Gradle task `dockerArtifacts`** per service (planned as `copyOtelAgent`): puts `app.jar`, the agent and
+   `agent.properties` in `build/docker/`. `bootRun` keeps resolving the agent as before.
+3. **Done: `Dockerfile`** as in 4.2. Verified: all four services build; user-service runs against Compose Postgres
+   with `--read-only --tmpfs /tmp` and the agent attached; the gateway runs; both paths give identical jars; an amd64
+   build on the arm64 machine runs.
 4. **Compose `apps` profile** as in 4.3. Verify:
    - `docker compose up -d` starts exactly the same services as before;
    - `docker compose --profile apps up -d --build` gets all four healthy;

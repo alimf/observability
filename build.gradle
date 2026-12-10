@@ -74,6 +74,24 @@ configure(subprojects.findAll { it.path.startsWith(':services:') }) {
         }
         environment 'OTEL_SERVICE_NAME', project.name
     }
+
+    // Everything the container image needs, at fixed paths (no version in the jar name), for both Dockerfile
+    // paths: the source build runs this task, and CI can run it and pass build/docker/ as the prebuilt context.
+    tasks.register('dockerArtifacts', Sync) {
+        group = 'build'
+        description = 'Collects app.jar, the OpenTelemetry agent and its properties in build/docker/ for the Dockerfile.'
+        from(tasks.named('bootJar')) {
+            rename { 'app.jar' }
+        }
+        from(configurations.otelAgent) {
+            rename { 'opentelemetry-javaagent.jar' }
+            into 'otel'
+        }
+        from(rootProject.file('deploy/otel/agent.properties')) {
+            into 'otel'
+        }
+        into layout.buildDirectory.dir('docker')
+    }
 }
 
 configure(subprojects.findAll { it.path.startsWith(':libs:') }) {

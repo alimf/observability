@@ -19,6 +19,7 @@ docker compose up -d                 # Postgres, OTel Collector, Prometheus, Ale
 ./gradlew :services:order-service:bootRun   # :8082 (needs Postgres; fetches JWKS from user-service lazily)
 ./gradlew :services:product-service:bootRun # :8083 (needs Postgres; product catalogue, OpenAPI at /swagger-ui.html)
 ./gradlew :services:api-gateway:bootRun     # :8080
+docker build --build-arg SERVICE=user-service -t observability/user-service:local .   # container image (Dockerfile)
 ./gradlew build                      # compile + test everything
 ./gradlew test                       # all tests; in-memory H2, no compose services needed (product-service's
                                      # PostgreSQL Testcontainers tests run when Docker is up, else they're skipped)
@@ -128,6 +129,10 @@ changing the module. Summary:
 
 ### Cross-cutting coupling to keep in sync
 
+- **Container image**: one root `Dockerfile` for every service (`--build-arg SERVICE=<Gradle project name>`), fed by
+  the Gradle task `dockerArtifacts` (`build/docker/`: `app.jar`, the agent, `agent.properties`) from source or as a
+  prebuilt context. `.dockerignore` is an allow-list: a new build input (e.g. a root `gradle.properties`) must be
+  added to it. Base images are pinned by tag and digest; bump both together. Details in `docs/dockerization.md`.
 - **Externalized configuration**: environment-specific settings are `${VARIABLE:host-default}` placeholders in each
   `application.yaml` (`DB_HOST`/`DB_PORT`, `<SERVICE>_DB_PASSWORD`, `<SERVICE>_HTTP_PORT`, `*_SERVICE_URL`,
   `USER_SERVICE_JWKS_URI`), so a host run needs no variables. `.env.example` documents them all; `.env` is git-ignored.
@@ -163,7 +168,8 @@ changing the module. Summary:
 Telemetry is vendor-neutral OpenTelemetry end to end. Code uses only the OTel **API** (`libs/common` exposes it; no
 Micrometer registry, tracing bridge or exporter dependencies). The **SDK** is the OpenTelemetry Java agent, resolved by
 the `otelAgent` Gradle configuration in the root `build.gradle` and attached by each service's `bootRun` together with
-`deploy/otel/agent.properties` (OTLP http/protobuf to `http://localhost:4318` for traces, metrics, logs; standard
+`deploy/otel/agent.properties` (OTLP http/protobuf for traces, metrics, logs, to the agent's default
+`http://localhost:4318`; the container image bakes in the same file, so keep it environment-independent; standard
 `OTEL_*` env vars override, e.g. `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER=parentbased_traceidratio` +
 `OTEL_TRACES_SAMPLER_ARG`). HTTP server/client, JDBC, Hikari, JVM and Logback instrumentation all come from the agent;
 tests and plain `java -jar` runs have no agent, so the API is a no-op there.
