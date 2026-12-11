@@ -94,6 +94,13 @@ Every prompt the user submits to an AI agent in this project is recorded in `pro
   a short follow-up of up to three words ("yes fix the test, then commit, push and open a PR"). A prompt that asks for
   more work than that is kept whole. `is_git_operation` in the script decides; other agents skip the same
   prompts.
+- Local-environment housekeeping is not recorded either: `!docker` commands, prompts that only stop or remove Docker
+  things ("stop the containers", "remove the images too", "prune the build cache too"; at most one other word), and
+  a bare confirmation right after one ("yes remove them"). They change no project file, so no commit points at them.
+  `is_housekeeping` in the script decides. Code work that mentions such a word ("remove the cache from
+  ProductService") is kept.
+- `rebuild` can't recover long pasted texts that Claude Code no longer stores (they become placeholders), so don't
+  use it to apply a new filter to existing files: check its diff first.
 - **Link commits and PRs to their prompts**, so work can be traced back to what was asked:
   - Every commit message ends with one `Prompt: prompts/<session file>.md#<HHMM>` trailer per prompt that led to
     the change, before `Co-Authored-By`. `#<HHMM>` is the anchor GitHub makes from the prompt's `## HH:MM` heading
