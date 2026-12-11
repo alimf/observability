@@ -8,7 +8,7 @@ tool-neutral; `CLAUDE.md` imports it. Modules have their own `AGENTS.md` with mo
 A Gradle multi-module microservice sample (API gateway, user service, order service) whose real purpose is to exercise
 a local observability stack: vendor-neutral OpenTelemetry (OTLP) traces/metrics/logs through an OTel Collector to
 Tempo, Prometheus and Loki, Grafana dashboards, and Alertmanager alerts. Payment is simulated (`SimulatedPaymentClient`:
-10% decline rate, 20–150 ms latency) so failures, retries, and
+10% decline rate by default, `PAYMENT_FAILURE_RATE`; 20–150 ms latency) so failures, retries, and
 circuit-breaker trips actually happen. See README.md for the architecture diagram and API table.
 
 ## Commands
@@ -177,7 +177,8 @@ changing the module. Summary:
   that `libs/common` maps to `ROLE_*`.
 - **Metric names** are referenced in Prometheus form (OTLP translation: dots → underscores, counters `_total`, unit
   `s` → `_seconds`) by
-  `deploy/prometheus/alerts.yml` and `deploy/grafana/dashboards/orders-dashboard.json`. Renaming a meter or the
+  `deploy/prometheus/alerts.yml`, `deploy/prometheus/recording-rules.yml` (unit-tested in `deploy/prometheus/tests/`)
+  and `deploy/grafana/dashboards/*.json` (orders, runtime). Renaming a meter or the
   `paymentClient` Resilience4j instance breaks alerts/dashboards. Alerts also depend on the Prometheus `job` label,
   which is the OTel `service.name` (= Gradle project name via `OTEL_SERVICE_NAME` in `bootRun`): `api-gateway`,
   `user-service`, `order-service`, `product-service`. `ServiceDown` uses `absent_over_time(target_info{job=...})` because pushed

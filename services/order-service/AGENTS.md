@@ -21,7 +21,8 @@ Owns orders and the order assistant. Package root `org.alim.order`; database `or
 
 ## Payment and resilience
 
-- `SimulatedPaymentClient` (10% decline, 20–150 ms latency) is `@Retry` + `@CircuitBreaker` named `paymentClient`
+- `SimulatedPaymentClient` (10% decline by default, `app.payment.failure-rate` / `PAYMENT_FAILURE_RATE` for
+  controlled workloads; 20–150 ms latency) is `@Retry` + `@CircuitBreaker` named `paymentClient`
   (`resilience4j.*.instances.paymentClient`) and `@WithSpan` (one `payment authorize` span per attempt). The
   instance name is used by alerts and dashboards, so don't rename it.
 - Outbound calls go behind an interface in `service` (`PaymentClient`) so tests can mock them. Every new outbound
@@ -40,7 +41,9 @@ with buckets, `_not_permitted_calls_total`, `_failure_rate`, `resilience4j_retry
 cleanup (`tasks_scheduled_execution_seconds_*`), the assistant's model calls (`gen_ai_client_operation_seconds_*`,
 `gen_ai_client_token_usage_total`), plus repositories, Tomcat and log events like every servlet service.
 Resilience4j's `resilience4j.circuitbreaker.state` gauge stays disabled, because `OrderMetrics`' gauge has the same
-name and labels. `MicrometerMetersTest` checks which meters exist and their buckets.
+name and labels. `MicrometerMetersTest` checks which meters exist and their buckets; `ResilienceMetricsTest` checks
+that they count controlled failures exactly. The runtime dashboard, recording rules and `runtime` alerts read them
+(strategy §13).
 
 ## Auth
 

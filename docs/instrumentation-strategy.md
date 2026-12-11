@@ -3,8 +3,9 @@
 **Status:** Accepted (2026-12-11). Steps 1 and 2 of the plan (section 9) are implemented, with an allow-list
 instead of the deny-list sketched in section 6 (ADR-0009). Section 10 has the configuration and the measured
 results. Section 11 extends the allow-list to the operational gaps family by family. Section 12 reviews the combined
-instrumentation and is the current ownership reference (ADR-0010). Sections 2 to 8 describe the state before the
-change.
+instrumentation and is the current ownership reference (ADR-0010). Section 13 puts the framework metrics to use
+(dashboard, recording rules, alerts) and validates the whole pipeline under controlled workloads. Sections 2 to 8
+describe the state before the change.
 
 **Summary.** OpenTelemetry stays the primary framework:
 - the Java agent is the only SDK and exporter;
@@ -728,3 +729,98 @@ Checked after the change:
 
 Re-run the inventory after an agent, Boot or Prometheus upgrade, or before adding a filter or a Micrometer meter:
 the method in 12.1, comparing active series per family.
+
+## 13. Operational integration: dashboard, rules, alerts and end-to-end validation
+
+The framework metrics from sections 11 and 12, now used for operations. Validated on 2026-12-11 with all services in
+containers (`compose.app.yml`), plus one host `bootRun`.
+
+### 13.1 What uses them
+
+| Piece | File | Content |
+|---|---|---|
+| Dashboard | `deploy/grafana/dashboards/runtime-dashboard.json` ("Runtime - Framework metrics", uid `runtime-framework`) | Connection pool (utilization, pending, wait p95, timeouts), request threads and connections, scheduled tasks, payment resilience (attempts and retries by outcome, failure rate against the 50% threshold, open state, rejections, attempt p95), repository p95 and calls by state, ERROR/WARN log events, assistant model calls and tokens |
+| Recording rules | `deploy/prometheus/recording-rules.yml` (group `runtime-recording`, 12 rules) | The dashboard's and alerts' expressions, aggregated by `job` (or `name` for Resilience4j). Names follow `level:metric:operations` |
+| Alerts | `deploy/prometheus/alerts.yml`, group `runtime` | `DatabaseConnectionTimeouts` (critical, no `for`: every timeout failed a request), `DatabaseConnectionPoolSaturated` (≥ 90% for 5 m), `RequestThreadPoolSaturated` (≥ 90% for 5 m), `ErrorsLogged` (any ERROR event; the logging convention reserves ERROR for things a human must act on) |
+| Rule tests | `deploy/prometheus/tests/runtime-rules.test.yml` | promtool unit tests for every rule and alert (README, "Observability checks") |
+
+Deliberately left out:
+- **Caches:** there are no caches, so there are no cache-efficiency panels (section 11.1 lists what to add once one exists).
+- **Application executors:** nothing runs on Boot's task executors (no `@Async`), so their meters stay off. Tomcat's
+  request-thread pool is the executor that serves traffic, and the dashboard shows its utilization.
+- **Resilience alerts:** none added. An open breaker already fires `PaymentCircuitBreakerOpen`, and exhausted
+  retries show up as failed orders in `HighOrderFailureRate`. A third alert on the same symptom would only page twice.
+
+**Event counts.** Instead of `increase()`, the `:increase5m` rules compute exact differences per series:
+`(x - x offset 5m)` for series older than 5 minutes, or `(x unless x offset 5m)` for younger ones. Two reasons:
+- `instance` is the per-process `service.instance.id`, so a series never resets, and `increase()` would extrapolate
+  (4.8 instead of 4).
+- Counters the bridge creates on their first increment start at 1 (section 10.3). `increase()` can't see that first
+  event.
+
+### 13.2 Controlled workloads
+
+To drive failures on purpose, two settings and a Compose override:
+- **`PAYMENT_FAILURE_RATE`** (`app.payment.failure-rate`, default `0.1`, validated to be within 0..1) sets the
+  simulated provider's failure rate. `compose.app.yml` passes it through.
+- **Pool size and timeout:** the standard Spring properties `SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE` and
+  `SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT`, set in a throwaway override file passed with an extra `-f`.
+- **Backend outage:** `docker compose stop otel-collector`.
+
+Each counter was read before and after a workload, per instance, after a 25 s wait (exports run every 10 s).
+
+| Workload | Expected | Observed |
+|---|---|---|
+| A. 5 users × 20 orders, mixed requests (389), default 10% failures | created = paid = 201s; breaker attempts = orders + declines; HTTP counted once per hop | 100 × 201. `orders_created` 100, `orders_payment_success` 100. Breaker `successful` 100, `failed` 6. Retry: `successful_without_retry` 95, `successful_with_retry` 5. 6 WARN events (one per decline). Gateway and order-service each counted 100 × 201, 5 × 400, 5 × 401. `findByIdAndCustomerId` 129 (= 100 gets + 20 cancels + 4 foreign + 5 unknown) |
+| B. 10 orders at failure rate 1.0 | orders 1–3: 3 failed attempts each → 502. Order 4: the 10th failure opens the breaker, its last 2 attempts are rejected → 503. Orders 5–10: 3 rejections each → 503 | 3 × 502, 7 × 503. Breaker `failed` exactly 10, `not_permitted` exactly 20, retry `failed_with_retry` 10, `orders_creation_failures` 10, `failure_rate` 100. `PaymentCircuitBreakerOpen` fired after its 1 minute, and the rejection rule read 20 |
+| C1. 40 concurrent orders, pool of 3, 250 ms connection timeout | timeouts = HTTP 500s = ERROR events | 3 × 201, 37 × 500. `hikaricp_connections_timeout_total` 37, ERROR events 37. `DatabaseConnectionTimeouts` and `ErrorsLogged` fired with "37" in their descriptions. Connection wait p95 0.49 s |
+| C2. 6 clients for 45 s, same pool | pool saturated, callers waiting | usage ratio 1.0 for the whole minute, up to 4 pending, 6 busy request threads (= the clients) |
+| D1. Collector stopped, 2 × 60 orders | requests unaffected | all 201. p50 125 ms (134 ms with the Collector up), p95 within the usual range (payment retries). Export errors only on the agent's stdout |
+| D2. Collector stopped for 4 minutes, continuous orders | requests unaffected, memory bounded, outage visible | 1,588 × 201, 2 × 502 (failures on all 3 attempts, 0.1³ ≈ 1.6 expected). p50 70–146 ms per batch of 30. No restart or OOM kill, memory flat. `ServiceDown` fired for all 4 jobs and resolved once the Collector was back. Afterwards `orders_created_total` was exactly 1,971, the number of order requests that instance had received across both outages |
+| E. order-service on the host (`bootRun`, port 18082, failure rate 0.5) next to the container, 20 orders | same job, own instance, same meters | `job="order-service"`, own `instance`, no `container_id`. 5 × 201, 15 × 503: 5 failed attempts in the first 10 opened the breaker. Breaker `successful` 5, `failed` 5; retry `failed_with_retry` 15 = the 503s. Pool, Tomcat and HTTP metrics present |
+
+### 13.3 Verification results
+
+| Check | Result |
+|---|---|
+| OTel business metrics correct | Workloads A, B and E: `orders_*` match the HTTP outcomes exactly. Unchanged code (`OrderMetrics`) |
+| Micrometer metrics reach Prometheus | Every allow-listed family present, with the exact counts above. 183 of 1,181 active raw series |
+| Tracing and trace-log correlation | A request with a known `X-Request-Id`: Loki returned its log line with a `trace_id`. Tempo's trace for that id had 12 spans: one server span per service, one gateway client span, one `payment authorize` span per attempt, JDBC/Hibernate/Spring Data spans. Only agent and OTel-API scopes, no repeated span ids |
+| No duplicate tracing | TraceQL over the last hour: no trace with more than one root server span per service (any of the 4), no order-service trace with two server spans |
+| No duplicate metric export | One `instance` per job in the active window. `jvm_memory_used_bytes` carries only the agent's labels (`jvm_memory_type`, `jvm_memory_pool_name`), not Micrometer's (`area`, `id`). No `http_server_requests_*`, `hikaricp_connections_active`, `executor_*` or `jvm_gc_pause_*`. Prometheus 2.54's OTLP receiver drops scope names, so producers are told apart by name and label set |
+| Bounded cardinality | 1,181 raw series in a 60 s window after all workloads (section 12.5: 1,230 under its traffic mix). New series came only from bounded values: status codes 500/502/503 and Resilience4j `kind`s. The identifier check flags only `target_info`'s `container_id` and `host_name`, one per process like `instance`. Recording rules add 51 series |
+| Host and container execution | Workload E: same identity scheme and meters from `bootRun` |
+| Backend unavailability | Workload D: processing unaffected, memory flat. The agent's exporters queue in bounded buffers and drop beyond them |
+| Dashboards | All 21 runtime and 8 orders queries return data over the validation window, except "Assistant tokens" (no model call was made; the series appears with the first successful response). Grafana ran a panel query through the provisioned datasource (status 200) |
+| Rules | `promtool check rules` and `promtool test rules` pass. All 16 rules `health=ok` in Prometheus |
+
+Tests added:
+- `ResilienceMetricsTest` (order-service): breaker and retry meters count exactly 10 failed, 2 rejected and 4
+  `failed_with_retry` for 4 payments at failure rate 1.0, with production's settings.
+- `SimulatedPaymentClientTest`: rates 0 and 1, range check.
+- The promtool tests above.
+
+### 13.4 Limitations
+
+- **Gauges miss sub-second bursts.** Pool usage, pending requests and busy threads are sampled at export time
+  (every 10 s). A 1-second burst (C1) peaked at 0.33 usage and 0 pending in Prometheus, while 37 requests timed out.
+  The wait-time histogram and the timeout counter capture such bursts. The saturation alerts are for sustained load.
+- **Pool exhaustion isn't an order failure.** The 37 requests in C1 failed while opening the transaction, before an
+  order existed, so `orders_creation_failures` and `HighOrderFailureRate` don't see them. `DatabaseConnectionTimeouts`
+  and `ErrorsLogged` do.
+- **Flyway needs at least 3 connections at startup.** With a pool of 2, order-service didn't start: Flyway timed out
+  waiting for a second connection.
+- **Old instances linger for 5 minutes.** Pushed series get no staleness markers, so after a restart the previous
+  instance's gauges stay visible until Prometheus' lookback expires. The job-level ratios then include the old
+  instance's last values (both numerator and denominator), and `max by (name)` panels can show an old failure rate.
+- **Telemetry during an outage is partly lost.** Spans and logs beyond the agent's bounded queues are dropped (the
+  agent's ERROR lines name the counts). Metrics are cumulative, so counters resume with correct totals and only the
+  gap is missing. An outage longer than about 3 minutes fires `ServiceDown` for every job: read that as "pipeline
+  broken", as its description says.
+- **A service's first 5 minutes** include its startup log events, so an ERROR at startup fires `ErrorsLogged`
+  (intended).
+- **Not driven live:** `DatabaseConnectionPoolSaturated` and `RequestThreadPoolSaturated` (5 minutes of saturation)
+  and the assistant panels. promtool tests cover the two alerts. The bucket configuration of `gen_ai.client.*` was
+  checked with a probe timer in section 11.
+- **Memory:** every service container runs close to its `mem_limit` (heap at 75% of the container). Usage stayed
+  flat throughout, including the outage, and nothing restarted.

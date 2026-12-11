@@ -104,8 +104,13 @@ resilience4j:
         max-attempts: 3
         wait-duration: 200ms
 
-# Order assistant (POST /api/v1/chat). Effort: low | medium | high | xhigh | max.
 app:
+  # Simulated payment provider: share of authorization attempts that fail (0..1). Raise it for controlled workloads
+  # (1.0 opens the circuit breaker); docs/instrumentation-strategy.md 13.
+  payment:
+    failure-rate: ${PAYMENT_FAILURE_RATE:0.1}
+
+  # Order assistant (POST /api/v1/chat). Effort: low | medium | high | xhigh | max.
   assistant:
     model: ${ASSISTANT_MODEL:claude-opus-5-5}
     max-tokens: 16000

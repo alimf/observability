@@ -9,7 +9,7 @@
 A small microservice system (**API gateway**, **user service**, **order service**) built to exercise a complete local
 observability stack: **traces, metrics and logs** via OpenTelemetry → Tempo, Prometheus, Loki → Grafana and Alertmanager.
 
-Payment is simulated (10% declines, 20–150 ms latency), so failures, retries and circuit-breaker trips really happen
+Payment is simulated (10% declines by default, 20–150 ms latency), so failures, retries and circuit-breaker trips really happen
 and show up in the dashboards.
 
 ## Contents
@@ -210,7 +210,15 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 | Custom metrics | `orders.created`, `orders.creation.failures`, `orders.payment.success`, `orders.creation.duration`, `resilience4j.circuitbreaker.state`, `users.registered`, `users.logins{outcome}` |
 | HTTP metrics   | OTel semantic conventions, e.g. `http_server_request_duration_seconds_*`                                                       |
 | Micrometer (via the agent's bridge, allow-listed, [ADR-0009](docs/adr/0009-micrometer-meters-through-the-otel-agent-bridge.md)) | `logback_events_total{level}`, `hikaricp_connections_timeout_total`, `resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total`, `resilience4j_circuitbreaker_failure_rate`, `resilience4j_retry_calls_total`, `spring_data_repository_invocations_seconds_*`, `tasks_scheduled_execution_seconds_*`, `gen_ai_client_operation_seconds_*`, `gen_ai_client_token_usage_total`, `tomcat_threads_*`, `tomcat_connections_*` |
-| Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`      |
+| Recording rules | `deploy/prometheus/recording-rules.yml`: pool utilization, pending and wait p95, timeouts, request-thread utilization, Resilience4j and repository rates and p95, log events (`job:…`, `name:…`) |
+| Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`; framework level: `DatabaseConnectionTimeouts`, `DatabaseConnectionPoolSaturated`, `RequestThreadPoolSaturated`, `ErrorsLogged` |
+| Dashboards     | *Orders - Observability* (business metrics) and *Runtime - Framework metrics* (connection pool, request threads, scheduled tasks, payment resilience, repositories, logs, assistant), folder *Observability* |
+
+Framework metrics, rules and alerts were validated end to end with controlled workloads: forced payment failures,
+an exhausted connection pool, the Collector stopped for 4 minutes, and host and container runs. Results and
+limitations (for example, 10 s gauges miss sub-second bursts) are in
+[`docs/instrumentation-strategy.md`](docs/instrumentation-strategy.md) §13. To reproduce a failure on purpose, set
+`PAYMENT_FAILURE_RATE=1.0` for order-service: after 10 failed attempts the circuit breaker opens.
 
 > [!TIP]
 > Alertmanager has no receiver configured. Add one in `deploy/alertmanager/alertmanager.yml` to get notifications.
@@ -248,6 +256,7 @@ set -a; source .env; set +a
 | `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
+| `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
 | `APP_ENVIRONMENT`                              | all         | `local` (ECS log field `service.environment`)        |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
@@ -268,6 +277,7 @@ apply to every service started from that shell. Never commit `.env`, keys or oth
 | `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
+| `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
 ---
@@ -336,6 +346,21 @@ against a real PostgreSQL through Testcontainers. With Docker running they execu
 
 > [!NOTE]
 > A test `application.yaml` fully **replaces** the main one, so any setting a test needs must be repeated there.
+
+### Observability checks
+
+The Prometheus rules have promtool unit tests (`deploy/prometheus/tests/`). They need only Docker, no running stack:
+
+```bash
+docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
+  check rules /p/alerts.yml /p/recording-rules.yml
+docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
+  test rules /p/tests/runtime-rules.test.yml
+```
+
+In Gradle, `MicrometerMetersTest` (each service) checks which meters exist, their buckets and that no tag carries an
+identifier. order-service's `ResilienceMetricsTest` checks that the Resilience4j meters count controlled failures
+exactly.
 
 ---
 

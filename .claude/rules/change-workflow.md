@@ -30,7 +30,7 @@ Changing one of these is a breaking change. Update its consumers in the same cha
 |---------------------------------------------------------|-----------------------------------------------------------------------|
 | Routes and response/request JSON                        | `services/api-gateway` routes, `http/*.http`, README API table, tests |
 | ProblemDetail `code` values                             | clients, tests, `http/*.http`                                         |
-| Meter names and attributes, Resilience4j instance names | `deploy/prometheus/alerts.yml`, `deploy/grafana/dashboards/*.json`    |
+| Meter names and attributes, Resilience4j instance names | `deploy/prometheus/alerts.yml`, `recording-rules.yml`, `deploy/grafana/dashboards/*.json` |
 | `service.name` / Gradle project names                   | Prometheus `job` label in alerts, Loki `service_name`                 |
 | JWT claims, `JWT_ISSUER`, `JWT_AUDIENCE`                | user-service issuer and every resource server                         |
 | Env vars and `app.*` config keys                        | `application.yaml` defaults, `.env.example`, `docker-compose.yml`, README |

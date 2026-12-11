@@ -70,3 +70,44 @@ groups:
         annotations:
           summary: "Payment circuit breaker is open"
           description: "The paymentClient circuit breaker has been open for 1 minute; orders are failing fast instead of calling the payment gateway."
+
+  # Framework-level conditions (docs/instrumentation-strategy.md 13), on the recording rules in recording-rules.yml.
+  # Only conditions a human has to act on. Payment resilience has no extra alert: an open breaker
+  # (PaymentCircuitBreakerOpen) and failing orders (HighOrderFailureRate) already cover retries running out.
+  - name: runtime
+    rules:
+
+      - alert: DatabaseConnectionTimeouts
+        expr: job:hikaricp_connections_timeout:increase5m > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }}: requests failed waiting for a database connection"
+          description: "{{ $value }} connection requests timed out in the last 5 minutes, and each one failed a request. The pool is exhausted (see DatabaseConnectionPoolSaturated, slow queries, long transactions) or the database is unreachable."
+
+      - alert: DatabaseConnectionPoolSaturated
+        expr: job:db_client_connections_usage:ratio >= 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }}: database connection pool at {{ $value | humanizePercentage }}"
+          description: "At least 90% of the pool's connections have been in use for 5 minutes. Further requests wait for a connection and then time out. Look for slow queries or long transactions before raising the pool size."
+
+      - alert: RequestThreadPoolSaturated
+        expr: job:tomcat_threads_busy:ratio >= 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }}: request threads at {{ $value | humanizePercentage }}"
+          description: "At least 90% of Tomcat's request threads have been busy for 5 minutes, so new requests queue. Usually requests blocked on something slow downstream (database, payment provider)."
+
+      # The logging convention: ERROR only for things a human must act on (.claude/rules/observability.md).
+      - alert: ErrorsLogged
+        expr: sum by (job) (job_level:logback_events:increase5m{level="error"}) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} logged errors"
+          description: "{{ $value }} ERROR log events in the last 5 minutes. Find them in Loki: {service_name=\"{{ $labels.job }}\"} | severity_text=\"ERROR\"."

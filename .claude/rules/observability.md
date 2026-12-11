@@ -42,9 +42,17 @@ Telemetry is part of every feature, not an afterthought.
 
 ## Keep in sync
 
-- A new or renamed meter, attribute, Resilience4j instance or service name → update `deploy/prometheus/alerts.yml`
-  and `deploy/grafana/dashboards/*.json` in the same change, and grep `deploy/` for the old name.
+- A new or renamed meter, attribute, Resilience4j instance or service name → update `deploy/prometheus/alerts.yml`,
+  `deploy/prometheus/recording-rules.yml` and `deploy/grafana/dashboards/*.json` in the same change, and grep
+  `deploy/` for the old name.
+- Dashboards and alerts on framework metrics read the recording rules (`job:…`, `name:…`) rather than repeating
+  expressions. A rule or alert change updates `deploy/prometheus/tests/` and passes `promtool test rules` (README,
+  "Observability checks"). Count events with the per-series difference the `:increase5m` rules use, not `increase()`:
+  bridged counters start at 1 on their first event (strategy §13.1).
+- Alert only on what a human must act on, and don't add a second alert for a symptom an existing one covers.
 - A new alert needs `severity` and `summary`/`description` annotations, and a `for:` long enough to avoid flapping.
+  An alert on events counted over a window (`:increase5m > 0`) may omit `for:`: the window already holds it, and each
+  event already hurt a request.
   Use `absent_over_time(target_info{job=...})` for liveness (pushed metrics have no `up`).
 - Backends are known only to `deploy/otel/collector.yaml`. Services export OTLP to the collector, never directly
   to Tempo, Loki or Prometheus.

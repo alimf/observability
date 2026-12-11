@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
@@ -15,13 +16,23 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Stand-in for a real payment gateway integration. Simulates network latency
  * and a realistic failure rate so the metrics/alerts/dashboards in this
- * project have something meaningful to react to.
+ * project have something meaningful to react to. The failure rate
+ * ({@code app.payment.failure-rate}, default 0.1) can be raised for controlled
+ * workloads, e.g. 1.0 opens the circuit breaker (docs/instrumentation-strategy.md 13).
  */
 @Component
 @Slf4j
 public class SimulatedPaymentClient implements PaymentClient {
 
-  private static final double FAILURE_RATE = 0.1;
+  private final double failureRate;
+
+  public SimulatedPaymentClient(@Value("${app.payment.failure-rate:0.1}") double failureRate) {
+
+    if (failureRate < 0 || failureRate > 1) {
+      throw new IllegalArgumentException("app.payment.failure-rate must be between 0 and 1, was " + failureRate);
+    }
+    this.failureRate = failureRate;
+  }
 
   @Override
   @Retry(name = "paymentClient")
@@ -33,7 +44,7 @@ public class SimulatedPaymentClient implements PaymentClient {
 
     simulateNetworkLatency();
 
-    if (ThreadLocalRandom.current().nextDouble() < FAILURE_RATE) {
+    if (ThreadLocalRandom.current().nextDouble() < failureRate) {
       log.warn("Payment authorization declined for order {}", orderId);
       throw new PaymentException("Payment gateway declined authorization for order " + orderId);
     }
