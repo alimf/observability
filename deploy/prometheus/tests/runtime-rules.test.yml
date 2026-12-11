@@ -1,0 +1,182 @@
+# promtool unit tests for recording-rules.yml and the "runtime" alerts in alerts.yml. Run (README "Observability checks"):
+#   docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
+#     test rules /p/tests/runtime-rules.test.yml
+# Series use the Prometheus names observed in this stack (docs/instrumentation-strategy.md 12.3, 13).
+rule_files:
+  - ../recording-rules.yml
+  - ../alerts.yml
+
+evaluation_interval: 10s
+
+tests:
+
+  # Pool: 9 of 10 connections used, then 10 of 10; two instances of the same job (a restart) keep the ratio right.
+  - interval: 10s
+    input_series:
+      - series: 'db_client_connections_usage{job="order-service",instance="a",pool_name="p",state="used"}'
+        values: '9x36 10x36'
+      - series: 'db_client_connections_max{job="order-service",instance="a",pool_name="p"}'
+        values: '10x72'
+      - series: 'db_client_connections_usage{job="order-service",instance="b",pool_name="p",state="used"}'
+        values: '9x72'
+      - series: 'db_client_connections_max{job="order-service",instance="b",pool_name="p"}'
+        values: '10x72'
+      - series: 'db_client_connections_usage{job="user-service",instance="c",pool_name="p",state="used"}'
+        values: '2x72'
+      - series: 'db_client_connections_max{job="user-service",instance="c",pool_name="p"}'
+        values: '10x72'
+    promql_expr_test:
+      - expr: job:db_client_connections_usage:ratio
+        eval_time: 1m
+        exp_samples:
+          - labels: 'job:db_client_connections_usage:ratio{job="order-service"}'
+            value: 0.9
+          - labels: 'job:db_client_connections_usage:ratio{job="user-service"}'
+            value: 0.2
+    alert_rule_test:
+      # Saturated, but not yet for 5 minutes.
+      - eval_time: 4m
+        alertname: DatabaseConnectionPoolSaturated
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DatabaseConnectionPoolSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: order-service
+            exp_annotations:
+              summary: "order-service: database connection pool at 95%"
+              description: "At least 90% of the pool's connections have been in use for 5 minutes. Further requests wait for a connection and then time out. Look for slow queries or long transactions before raising the pool size."
+
+  # Pool wait time: the agent reports milliseconds; the rule returns seconds.
+  - interval: 10s
+    input_series:
+      # 10 waits per 10 s, all between 50 and 75 ms.
+      - series: 'db_client_connections_wait_time_milliseconds_bucket{job="order-service",instance="a",pool_name="p",le="50"}'
+        values: '0x60'
+      - series: 'db_client_connections_wait_time_milliseconds_bucket{job="order-service",instance="a",pool_name="p",le="75"}'
+        values: '0+10x60'
+      - series: 'db_client_connections_wait_time_milliseconds_bucket{job="order-service",instance="a",pool_name="p",le="+Inf"}'
+        values: '0+10x60'
+    promql_expr_test:
+      - expr: job:db_client_connections_wait_time_seconds:p95_5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'job:db_client_connections_wait_time_seconds:p95_5m{job="order-service"}'
+            value: 0.07375
+
+  # Timeouts: the Micrometer counter doesn't exist before the first timeout and starts at 1. increase() alone would
+  # miss that; the rule counts a new series with its value.
+  - interval: 1m
+    input_series:
+      - series: 'hikaricp_connections_timeout_total{job="order-service",instance="a",pool="HikariPool-1"}'
+        values: '_ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'hikaricp_connections_timeout_total{job="user-service",instance="c",pool="HikariPool-1"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DatabaseConnectionTimeouts
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DatabaseConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: order-service
+            exp_annotations:
+              summary: "order-service: requests failed waiting for a database connection"
+              description: "1 connection requests timed out in the last 5 minutes, and each one failed a request. The pool is exhausted (see DatabaseConnectionPoolSaturated, slow queries, long transactions) or the database is unreachable."
+      # Still a young series at 9m (first sample at 5m), counted with its value; once it is older than 5 minutes
+      # and unchanged, the alert resolves.
+      - eval_time: 9m
+        alertname: DatabaseConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: order-service
+            exp_annotations:
+              summary: "order-service: requests failed waiting for a database connection"
+              description: "1 connection requests timed out in the last 5 minutes, and each one failed a request. The pool is exhausted (see DatabaseConnectionPoolSaturated, slow queries, long transactions) or the database is unreachable."
+      - eval_time: 12m
+        alertname: DatabaseConnectionTimeouts
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: DatabaseConnectionTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: user-service
+            exp_annotations:
+              summary: "user-service: requests failed waiting for a database connection"
+              description: "4 connection requests timed out in the last 5 minutes, and each one failed a request. The pool is exhausted (see DatabaseConnectionPoolSaturated, slow queries, long transactions) or the database is unreachable."
+
+  # Request threads: 190 of 200 busy for longer than 5 minutes.
+  - interval: 10s
+    input_series:
+      - series: 'tomcat_threads_busy{job="product-service",instance="a",name="http-nio-8083"}'
+        values: '190x60'
+      - series: 'tomcat_threads_config_max{job="product-service",instance="a",name="http-nio-8083"}'
+        values: '200x60'
+      - series: 'tomcat_threads_busy{job="user-service",instance="b",name="http-nio-8081"}'
+        values: '2x60'
+      - series: 'tomcat_threads_config_max{job="user-service",instance="b",name="http-nio-8081"}'
+        values: '200x60'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RequestThreadPoolSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: product-service
+            exp_annotations:
+              summary: "product-service: request threads at 95%"
+              description: "At least 90% of Tomcat's request threads have been busy for 5 minutes, so new requests queue. Usually requests blocked on something slow downstream (database, payment provider)."
+
+  # Error logs: any ERROR event fires; INFO/WARN never do.
+  - interval: 1m
+    input_series:
+      - series: 'logback_events_total{job="order-service",instance="a",level="error"}'
+        values: '0 0 0 2 2 2 2 2 2 2 2 2 2'
+      - series: 'logback_events_total{job="order-service",instance="a",level="warn"}'
+        values: '0+5x12'
+      - series: 'logback_events_total{job="user-service",instance="b",level="error"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ErrorsLogged
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ErrorsLogged
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: order-service
+            exp_annotations:
+              summary: "order-service logged errors"
+              description: "2 ERROR log events in the last 5 minutes. Find them in Loki: {service_name=\"order-service\"} | severity_text=\"ERROR\"."
+
+  # Resilience rules: rejected calls on a new counter, retries and attempts by outcome.
+  - interval: 1m
+    input_series:
+      - series: 'resilience4j_circuitbreaker_not_permitted_calls_total{job="order-service",instance="a",name="paymentClient",kind="not_permitted"}'
+        values: '_ _ 7 7 7 7 7 7 7 7'
+      - series: 'resilience4j_retry_calls_total{job="order-service",instance="a",name="paymentClient",kind="failed_with_retry"}'
+        values: '0+6x10'
+      - series: 'resilience4j_circuitbreaker_calls_seconds_count{job="order-service",instance="a",name="paymentClient",kind="failed"}'
+        values: '0+60x10'
+    promql_expr_test:
+      - expr: name:resilience4j_circuitbreaker_not_permitted_calls:increase5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'name:resilience4j_circuitbreaker_not_permitted_calls:increase5m{name="paymentClient"}'
+            value: 7
+      - expr: name_kind:resilience4j_retry_calls:rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'name_kind:resilience4j_retry_calls:rate5m{name="paymentClient",kind="failed_with_retry"}'
+            value: 0.1
+      - expr: name_kind:resilience4j_circuitbreaker_calls:rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'name_kind:resilience4j_circuitbreaker_calls:rate5m{name="paymentClient",kind="failed"}'
+            value: 1

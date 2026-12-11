@@ -1,0 +1,95 @@
+# Recording rules for the framework-level metrics (docs/instrumentation-strategy.md 13). The dashboards
+# (deploy/grafana/dashboards/runtime-dashboard.json) and the "runtime" alerts in alerts.yml read these instead of
+# repeating the expressions. Names follow level:metric:operations. The metric names are the Prometheus forms observed
+# in this stack (OTLP translation; strategy 12.3), so renaming a meter breaks these rules: grep deploy/ for it.
+# Aggregated by job, not instance: during a restart two instances report briefly, and ratios stay correct.
+#
+# Event counts (":increase5m") are exact differences per series, not increase(): instance is the per-process
+# service.instance.id, so a counter never resets within a series, and increase() would extrapolate (4.8 instead of 4).
+# Per series, before aggregating:  (x - x offset 5m)  for series that existed 5 minutes ago,
+#                              or  (x unless x offset 5m)  for younger series, whose whole value is recent. That covers
+# counters the bridge creates only on their first increment (strategy 10.3): they start at 1, not 0.
+# Unit-tested with promtool: deploy/prometheus/tests/ (README "Observability checks").
+groups:
+  - name: runtime-recording
+    rules:
+
+      # --- Connection pool (agent: db.client.connections.*) -------------------------------------------------------
+      # Share of the pool's connections in use. 1 = exhausted: further callers wait (pending) and then time out.
+      - record: job:db_client_connections_usage:ratio
+        expr: |
+          sum by (job) (db_client_connections_usage{state="used"})
+          /
+          sum by (job) (db_client_connections_max)
+
+      # Callers waiting for a connection right now.
+      - record: job:db_client_connections_pending_requests:sum
+        expr: sum by (job) (db_client_connections_pending_requests)
+
+      # Time to get a connection, p95, in seconds (the agent reports milliseconds).
+      - record: job:db_client_connections_wait_time_seconds:p95_5m
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (rate(db_client_connections_wait_time_milliseconds_bucket[5m])))
+          / 1000
+
+      # Connection requests that gave up after connectionTimeout (Micrometer; each one failed a request). The counter
+      # only exists after the first timeout.
+      - record: job:hikaricp_connections_timeout:increase5m
+        expr: |
+          sum by (job) (
+              (hikaricp_connections_timeout_total - hikaricp_connections_timeout_total offset 5m)
+            or
+              (hikaricp_connections_timeout_total unless hikaricp_connections_timeout_total offset 5m)
+          )
+
+      # --- Request threads (Tomcat's executor; Micrometer) -----------------------------------------------------------
+      # Share of request threads busy. Near 1, new requests queue in the acceptor instead of being served.
+      - record: job:tomcat_threads_busy:ratio
+        expr: |
+          sum by (job) (tomcat_threads_busy)
+          /
+          sum by (job) (tomcat_threads_config_max)
+
+      # --- Repositories (Micrometer) ----------------------------------------------------------------------------------
+      - record: job_repository_method:spring_data_repository_invocations_seconds:p95_5m
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, repository, method, le) (rate(spring_data_repository_invocations_seconds_bucket[5m])))
+
+      - record: job_repository_method:spring_data_repository_invocations:rate5m
+        expr: sum by (job, repository, method, state) (rate(spring_data_repository_invocations_seconds_count[5m]))
+
+      # --- Resilience4j (Micrometer) ----------------------------------------------------------------------------------
+      # Attempts through the breaker by outcome (kind: successful, failed, ignored).
+      - record: name_kind:resilience4j_circuitbreaker_calls:rate5m
+        expr: sum by (name, kind) (rate(resilience4j_circuitbreaker_calls_seconds_count[5m]))
+
+      - record: name:resilience4j_circuitbreaker_calls_seconds:p95_5m
+        expr: |
+          histogram_quantile(0.95, sum by (name, le) (rate(resilience4j_circuitbreaker_calls_seconds_bucket[5m])))
+
+      # Calls rejected while the breaker is open (the counter is created on the first rejection).
+      - record: name:resilience4j_circuitbreaker_not_permitted_calls:increase5m
+        expr: |
+          sum by (name) (
+              (resilience4j_circuitbreaker_not_permitted_calls_total
+                - resilience4j_circuitbreaker_not_permitted_calls_total offset 5m)
+            or
+              (resilience4j_circuitbreaker_not_permitted_calls_total
+                unless resilience4j_circuitbreaker_not_permitted_calls_total offset 5m)
+          )
+
+      # Calls by retry outcome (kind: successful_without_retry, successful_with_retry, failed_with_retry,
+      # failed_without_retry).
+      - record: name_kind:resilience4j_retry_calls:rate5m
+        expr: sum by (name, kind) (rate(resilience4j_retry_calls_total[5m]))
+
+      # --- Logs (Micrometer) ------------------------------------------------------------------------------------------
+      # A service's first 5 minutes include its startup events (the series starts with them).
+      - record: job_level:logback_events:increase5m
+        expr: |
+          sum by (job, level) (
+              (logback_events_total - logback_events_total offset 5m)
+            or
+              (logback_events_total unless logback_events_total offset 5m)
+          )

@@ -9,6 +9,7 @@ alerting:
 
 rule_files:
   - /etc/prometheus/alerts.yml
+  - /etc/prometheus/recording-rules.yml
 
 # Application metrics are NOT scraped: services push OTLP to the OpenTelemetry Collector, which forwards
 # to Prometheus' OTLP receiver (job = service.name, instance = service.instance.id). Only infrastructure
