@@ -200,9 +200,10 @@ changing the module. Summary:
 
 Telemetry is vendor-neutral OpenTelemetry end to end. Code uses only the OTel **API** (`libs/common` exposes it; no
 Micrometer registry, tracing bridge or exporter dependencies). Library Micrometer meters (Logback, Hikari timeouts,
-Resilience4j) reach the same pipeline through the agent's Micrometer bridge
-(`otel.instrumentation.micrometer.enabled`), limited by the `management.metrics.enable.*` allow-list in `libs/common`
-and the gateway (ADR-0009). The **SDK** is the OpenTelemetry Java agent, resolved by the `otelAgent` Gradle
+Resilience4j, Spring Data, scheduled tasks, Spring AI, Tomcat threads) reach the same pipeline through the agent's
+Micrometer bridge (`otel.instrumentation.micrometer.enabled`), limited by the `management.metrics.enable.*`
+allow-list in `libs/common` and the gateway (ADR-0009; ownership per family in `docs/instrumentation-strategy.md`
+§11). The **SDK** is the OpenTelemetry Java agent, resolved by the `otelAgent` Gradle
 configuration in the root `build.gradle` and attached by each service's `bootRun` together with
 `deploy/otel/agent.properties` (OTLP http/protobuf for traces, metrics, logs, to the agent's default
 `http://localhost:4318`; the container image bakes in the same file, so keep it environment-independent; standard

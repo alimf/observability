@@ -46,6 +46,8 @@ HTTP, JVM and pool metrics, and Resilience4j's state gauge would collide with ou
   not rely on `increase()` seeing the first event.
 - Bridged timers export only count, sum, max and a `+Inf` bucket unless
   `management.metrics.distribution.percentiles-histogram.<meter>` is set. That is fine for rates, not for quantiles.
+  *Correction (2026-12-11, strategy §11.3): through the bridge only SLO boundaries
+  (`management.metrics.distribution.slo.<meter>`) become buckets; `percentiles-histogram` has no effect.*
 - Follow-up: dashboards and alerts for the new signals, and more meters from the strategy's §4 (repository
   latency, Spring AI tokens, process/buffer metrics) one by one.
 

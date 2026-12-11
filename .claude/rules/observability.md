@@ -22,6 +22,11 @@ Telemetry is part of every feature, not an afterthought.
   and the gateway's `application.yaml`, after checking the ownership matrix (`docs/instrumentation-strategy.md` §4).
   Never export a meter that duplicates an agent metric or collides with a custom one. Don't write new metrics with
   Micrometer (`MeterRegistry`, `@Timed`): business metrics stay on the OTel API.
+- A bridged timer needs `management.metrics.distribution.slo.<meter>` boundaries (whole units: `2500ms`, not `2.5s`)
+  for quantiles; `percentiles-histogram` has no effect through the bridge (strategy §11.3). Pick them from the
+  operation's expected range, and only for timers someone takes a quantile of.
+- Enable a library's meters only once the component exists and is used: no Micrometer entries for caches, executors,
+  brokers or Resilience4j modules without instances (strategy §11.1 lists what to add when they appear).
 - Don't hand-instrument what the agent already covers (HTTP server/client, JDBC, Hikari, JVM, Logback).
   Add spans (`@WithSpan` or the `Tracer`) for meaningful business steps and outbound calls the agent can't see.
 - Metrics live in one `<Service>Metrics` component per service, in `observability`, with a meter named after the

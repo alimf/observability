@@ -34,10 +34,13 @@ Owns orders and the order assistant. Package root `org.alim.order`; database `or
 and the gauge `resilience4j.circuitbreaker.state{name,state}` read from `CircuitBreakerRegistry`. All of them are
 referenced in `deploy/prometheus/alerts.yml` and `deploy/grafana/dashboards/orders-dashboard.json`.
 
-Resilience4j's own Micrometer meters for `paymentClient` are exported through the agent's bridge (ADR-0009):
-`resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total` and
-`resilience4j_retry_calls_total`. Its `resilience4j.circuitbreaker.state` gauge stays disabled, because
-`OrderMetrics`' gauge has the same name and labels. `MicrometerMetersTest` checks which meters exist.
+Library Micrometer meters are exported through the agent's bridge (ADR-0009; ownership per family in
+`docs/instrumentation-strategy.md` §11): Resilience4j for `paymentClient` (`resilience4j_circuitbreaker_calls_seconds_*`
+with buckets, `_not_permitted_calls_total`, `_failure_rate`, `resilience4j_retry_calls_total`), the conversation
+cleanup (`tasks_scheduled_execution_seconds_*`), the assistant's model calls (`gen_ai_client_operation_seconds_*`,
+`gen_ai_client_token_usage_total`), plus repositories, Tomcat and log events like every servlet service.
+Resilience4j's `resilience4j.circuitbreaker.state` gauge stays disabled, because `OrderMetrics`' gauge has the same
+name and labels. `MicrometerMetersTest` checks which meters exist and their buckets.
 
 ## Auth
 

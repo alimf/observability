@@ -2,7 +2,8 @@
 
 **Status:** Accepted (2026-12-11). Steps 1 and 2 of the plan (section 9) are implemented, with an allow-list
 instead of the deny-list sketched in section 6 (ADR-0009). Section 10 has the configuration and the measured
-results. Sections 2 to 8 describe the state before the change.
+results. Section 11 extends the allow-list to the operational gaps family by family, and is the current ownership
+reference. Sections 2 to 8 describe the state before the change.
 
 **Summary.** OpenTelemetry stays the primary framework:
 - the Java agent is the only SDK and exporter;
@@ -32,6 +33,7 @@ Contents:
 8. [Impact on dashboards and alerts](#8-impact-on-dashboards-and-alerts)
 9. [Implementation plan](#9-implementation-plan)
 10. [Implementation and validation (steps 1 and 2)](#10-implementation-and-validation-steps-1-and-2)
+11. [Selective instrumentation of the operational gaps](#11-selective-instrumentation-of-the-operational-gaps)
 
 ---
 
@@ -283,7 +285,8 @@ configuration.**
   `libs/common`, so it needs its own copy.
 - **Histograms:** confirmed in the experiment. Bridged Micrometer timers without a configured distribution arrive
   with only a `+Inf` bucket (count and sum, no percentiles). The agent's own histograms have semconv buckets. Every
-  timer that a dashboard or alert takes a quantile of needs `percentiles-histogram` (or explicit SLO buckets).
+  timer that a dashboard or alert takes a quantile of needs explicit SLO buckets. *Correction (section 11.3): through
+  the bridge only `slo` boundaries become buckets; `percentiles-histogram` has no effect.*
 - **Naming:** bridged meters keep Micrometer names, translated by the OTLP-to-Prometheus mapping
   (`resilience4j.circuitbreaker.calls` becomes `resilience4j_circuitbreaker_calls_seconds_*`; counters get `_total`).
   They also bring Micrometer's `_max` gauges. They don't follow OTel semantic conventions, which is acceptable for
@@ -471,4 +474,100 @@ Results:
 Open points for step 3:
 - Alerts on the two lazily created counters must handle the missing series. For example, compare with
   `absent(...)` or alert on the value itself, since `increase()` misses a series that starts at 1.
-- Add `percentiles-histogram` for `resilience4j.circuitbreaker.calls` before a latency quantile panel uses it.
+- Add buckets for `resilience4j.circuitbreaker.calls` before a latency quantile panel uses it. *Done in section 11,
+  with `slo` boundaries: `percentiles-histogram` has no effect through the bridge.*
+
+---
+
+## 11. Selective instrumentation of the operational gaps
+
+The allow-list from section 10, extended family by family (2026-12-11). Only existing components are instrumented, and
+only with framework binders and observations: no caches, messaging, resilience instances or custom meters were
+added to have something to measure. Configuration: `libs/common/.../observability/micrometer-meters.properties`
+(each entry is commented there) and its copy in the gateway's `application.yaml`.
+
+### 11.1 Ownership per family
+
+"Agent coverage" was checked in Prometheus and in the agent 2.34.0 jar (its instrumentation modules).
+
+| Family | Agent coverage | Owner and decision | Meters (instrument) | Tags (bounded by) |
+|---|---|---|---|---|
+| **HikariCP** utilization, pending requests, acquisition latency | yes: `db_client_connections_usage{state=idle\|used}`, `_max`, `_idle_min`, `_pending_requests`, `_wait_time_milliseconds` (histogram, default buckets 0–10 s), `_create_time`, `_use_time` | **Agent.** Micrometer's `hikaricp.connections`, `.active`, `.pending`, `.acquire`, `.usage` would duplicate them: off | – | – |
+| HikariCP timeouts | no | **Micrometer** (unchanged from section 10) | `hikaricp.connections.timeout` (counter) | `pool` (one per service) |
+| **Executors** (`applicationTaskExecutor`, `taskScheduler`) | no metrics (the agent's executor module only propagates context) | **Off.** No `@Async`, no offloaded work: `executor.completed` stayed at 0 for both under load (temporary probe). Pool gauges of idle pools add no visibility. Enable `executor` when work is offloaded | – | – |
+| **Asynchronous / scheduled tasks** (`ConversationStore.deleteExpired`, hourly) | no | **Micrometer** (Boot's scheduling observation) | `tasks.scheduled.execution` (timer, buckets 10 ms, 100 ms, 1 s, 10 s, 60 s), `.active` (long task timer: runs in progress) | `code.namespace`, `code.function` (one task), `outcome`, `exception`, `error` |
+| **Caches** | – | **Not applicable:** no cache in the code. Boot binds cache metrics automatically once a `CacheManager` exists; then add `cache.gets`, `cache.puts`, `cache.evictions`, `cache.size` here | – | – |
+| **Resilience4j circuit breaker** (`paymentClient`) | no | **Micrometer**, except the state gauge (custom OTel, section 5) | `resilience4j.circuitbreaker.calls` (timer per attempt, buckets 25 ms … 5 s), `.not.permitted.calls` (counter), **`.failure.rate`** (gauge, new) | `name` (instances), `kind` (fixed set) |
+| Circuit breaker: slow calls, buffered calls | no | **Off.** No slow-call threshold configured (the 60 s default never triggers), so `.slow.*` is always 0; `.buffered.calls` is an internal window detail | – | – |
+| **Resilience4j retry** | no | **Micrometer** (unchanged) | `resilience4j.retry.calls` (function counter) | `name`, `kind` |
+| Rate limiter, bulkhead, time limiter | – | **Not applicable:** the modules come with `resilience4j-spring-boot4`, but no instance exists. Enable `resilience4j.ratelimiter` / `.bulkhead` / `.timelimiter` with the first instance | – | – |
+| **Messaging** | – | **Not applicable:** no broker. The agent instruments Kafka/RabbitMQ clients when one is added (OTel owns it) | – | – |
+| **Spring Data repositories** | statements as spans only, no JDBC metrics (database semconv opt-in not enabled) | **Micrometer** | `spring.data.repository.invocations` (timer, buckets 2 ms … 1 s) | `repository`, `method` (code), `state`, `exception` (class name) |
+| **Spring AI** (order assistant) | no (the agent has OpenAI instrumentation only, not Anthropic) | **Micrometer** (Spring AI observations) | `gen_ai.client.operation` (timer, buckets 0.5 s … 60 s), `.active` (long task timer), `gen_ai.client.token.usage` (counter) | `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.response.model` (configured models), `gen_ai.token.type`, `error` (exception class) |
+| **Tomcat** request threads and connections (servlet services) | requests yes (HTTP metrics), the pool serving them no | **Micrometer**, after `server.tomcat.mbeanregistry.enabled=true` (set in the same defaults file) | `tomcat.threads.busy`, `.current`, `.config.max`, `tomcat.connections.current`, `.keepalive.current`, `.config.max` (gauges) | `name` (the connector) |
+| Tomcat global request counters, sessions, resource cache | requests yes | **Off:** `tomcat.global.*` duplicates the agent's HTTP metrics, sessions are unused (stateless API), `tomcat.cache.*` is the static-resource cache | – | – |
+| Gateway: Reactor Netty connection pool | backend latency yes (`http.client.request.duration`) | **Off:** Spring Cloud Gateway's default pool is elastic (no connection limit), so requests never wait for a connection. Revisit with a fixed pool (`httpclient.pool.metrics=true`) | – | – |
+| Gateway route metrics | yes (`http_route` = route id) | **Agent.** `spring.cloud.gateway.requests` off | – | – |
+
+Instrument choice follows the binders, which already pick the right type: monotonic events are counters (function
+counters where the library keeps the count), current levels are gauges, durations are timers, and in-flight work is
+a long task timer. No distribution summary was needed: no non-time distribution (sizes, batch counts) has a gap.
+
+### 11.2 Histogram boundaries
+
+Explicit buckets only where a quantile or a latency SLO is useful, chosen from the operation's expected range:
+
+| Timer | Boundaries | Why |
+|---|---|---|
+| `resilience4j.circuitbreaker.calls` | 25, 50, 100, 150, 250, 500 ms, 1, 2.5, 5 s | Simulated provider latency is 20–150 ms (measured p95 0.144 s), a real provider's tail reaches seconds; no time limiter, so up to 5 s |
+| `spring.data.repository.invocations` | 2, 5, 10, 25, 50, 100, 250, 500 ms, 1 s | One or two statements on a local pool: low milliseconds (measured p95: order 1.9 ms, product 3.8 ms, user 60 ms including first-call warm-up) |
+| `tasks.scheduled.execution` | 10, 100 ms, 1, 10, 60 s | One DELETE per hour (measured 19 ms); coarse, 24 runs a day |
+| `gen_ai.client.operation` | 0.5, 1, 2, 5, 10, 20, 30, 60 s | Model calls take seconds; 60 s is the client timeout (`spring.ai.anthropic.timeout`) |
+
+Boot's duration format has no fractions: `2500ms`, not `2.5s` (the context fails to start).
+
+### 11.3 Finding: only SLO boundaries reach the bridge
+
+The bridge creates an OTel histogram with explicit bucket advice from
+`DistributionStatisticConfig.getHistogramBuckets(false)` (agent class `HistogramAdviceUtil`). That method returns the
+SLO boundaries only. **`percentiles-histogram` has no effect through the bridge**, unlike what section 6 assumed.
+Use `management.metrics.distribution.slo.<meter>`. The test registry (`SimpleMeterRegistry`) additionally shows SLO
+buckets as `<timer>.histogram` gauges; the bridge doesn't (its `histogram-gauges` option is off), and none reached
+Prometheus.
+
+### 11.4 Validation (2026-12-11, all services in containers)
+
+Same setup as section 10.3, with the images rebuilt from this change: 1 registration, 1 failed login, 100 orders
+with product reads, and 1 assistant call. Without `ANTHROPIC_API_KEY` the call reached the provider and failed with
+401 (503 `ASSISTANT_UNAVAILABLE` to the caller), which exercises the error path. The scheduled cleanup ran once (1
+minute after start). Micrometer series per job, from the current instance:
+
+| Job | Section 10 | Now | Added by family |
+|---|---|---|---|
+| api-gateway | 5 | 5 | – |
+| user-service | 5 | 50 | repositories 39 (3 methods), Tomcat 6 |
+| order-service | 18 | 90 | Resilience4j calls buckets +18, failure rate 1, repositories 26 (2 methods), Spring AI 12, scheduled task 9, Tomcat 6 |
+| product-service | 5 | 24 | repositories 13 (1 method), Tomcat 6 |
+
+Results:
+- **Buckets arrive as configured:** `le` = 0.025 … 5 (breaker), 0.002 … 1 (repositories), 0.01 … 60 (scheduled
+  task), 0.5 … 60 (Spring AI), each plus `+Inf`. No `*_histogram` series.
+- **Tags are bounded as expected:** repositories `OrderRepository.{save,findById}`,
+  `UserRepository.{findByEmail,saveAndFlush,existsByEmail}`, `ProductJpaRepository.findByStatus`, all
+  `state=SUCCESS`, `exception=None`. Spring AI: `gen_ai_operation_name=chat`, `gen_ai_system=anthropic`,
+  `gen_ai_request_model=claude-opus-5-5`, `gen_ai_response_model=none`, `error=UnauthorizedException`. Tomcat:
+  `name=http-nio-<port>`.
+- **Values are plausible:** Tomcat `threads_config_max` 200, `connections_config_max` 8192, `threads_busy` 2 (user
+  service at rest). `resilience4j_circuitbreaker_failure_rate` 5 (%)
+  over the window. Breaker p95 0.144 s.
+- **Not seen yet**, because the event didn't happen: `gen_ai_client_token_usage_total` (no successful model
+  response without an API key), `hikaricp_connections_timeout_total` and
+  `resilience4j_circuitbreaker_not_permitted_calls_total` (counters create their series on the first increment,
+  section 10.3). `MicrometerMetersTest` covers that they are allowed and have the right buckets.
+- **Unchanged:** `resilience4j_circuitbreaker_state` 6 series (one writer), custom `orders_*`/`users_*` metrics, the
+  agent's HTTP and pool metrics, traces and logs. No bridge, exporter or Collector errors.
+- **Not covered by this run:** the Tomcat gauges under load (only at rest), and a cache, rate limiter, bulkhead or
+  broker (none exist).
+
+Follow-ups: dashboards and alerts for the new signals (section 8; e.g. busy/max threads above 80%, repository p95,
+token usage), and `executor`, cache and Resilience4j module entries when those components appear.
