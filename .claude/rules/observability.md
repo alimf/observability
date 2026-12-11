@@ -16,6 +16,12 @@ Telemetry is part of every feature, not an afterthought.
 - Use only the OpenTelemetry **API** (`io.opentelemetry.api.*`, `@WithSpan`). Never add Micrometer registries,
   tracing bridges, SDK or exporter dependencies: the Java agent is the SDK. Code must work when the API is a no-op
   (tests, `java -jar`).
+- Micrometer meters that libraries already record (Resilience4j, Hikari, Logback, ...) are exported only through the
+  agent's Micrometer bridge, and only if allow-listed (ADR-0009). To export another one, add a
+  `management.metrics.enable.<meter>=true` entry to **both** `libs/common/.../observability/micrometer-meters.properties`
+  and the gateway's `application.yaml`, after checking the ownership matrix (`docs/instrumentation-strategy.md` §4).
+  Never export a meter that duplicates an agent metric or collides with a custom one. Don't write new metrics with
+  Micrometer (`MeterRegistry`, `@Timed`): business metrics stay on the OTel API.
 - Don't hand-instrument what the agent already covers (HTTP server/client, JDBC, Hikari, JVM, Logback).
   Add spans (`@WithSpan` or the `Tracer`) for meaningful business steps and outbound calls the agent can't see.
 - Metrics live in one `<Service>Metrics` component per service, in `observability`, with a meter named after the

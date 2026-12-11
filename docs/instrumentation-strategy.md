@@ -1,7 +1,8 @@
 # Instrumentation strategy: OpenTelemetry first, Micrometer where Spring already measures
 
-**Status:** Proposed (2026-12-11). Nothing in this document is implemented: no dependency or application code has
-changed. Section 6 is the recommendation, section 9 the plan.
+**Status:** Accepted (2026-12-11). Steps 1 and 2 of the plan (section 9) are implemented, with an allow-list
+instead of the deny-list sketched in section 6 (ADR-0009). Section 10 has the configuration and the measured
+results. Sections 2 to 8 describe the state before the change.
 
 **Summary.** OpenTelemetry stays the primary framework:
 - the Java agent is the only SDK and exporter;
@@ -30,6 +31,7 @@ Contents:
 7. [Version compatibility and stability](#7-version-compatibility-and-stability)
 8. [Impact on dashboards and alerts](#8-impact-on-dashboards-and-alerts)
 9. [Implementation plan](#9-implementation-plan)
+10. [Implementation and validation (steps 1 and 2)](#10-implementation-and-validation-steps-1-and-2)
 
 ---
 
@@ -247,7 +249,7 @@ configuration.**
   registry, as today.
 - **Filter with Boot properties** (`management.metrics.enable.<prefix>=false`) so only the meters owned by Micrometer
   (section 4) are created. Sketch, to be validated during implementation (Boot 4 property names, per-service
-  differences):
+  differences). *Implemented as an allow-list instead (`enable.all=false` plus the owned meters), see section 10:*
 
   ```yaml
   management:
@@ -367,7 +369,8 @@ alerts and dashboards. New alerts must use the Prometheus form of the bridged na
 
 ## 9. Implementation plan
 
-Each step is separately reviewable and keeps OTel as the only SDK and exporter.
+Each step is separately reviewable and keeps OTel as the only SDK and exporter. Steps 1 and 2 are done
+(section 10).
 
 1. **Filters first:** add the `management.metrics.enable.*` and `percentiles-histogram` settings (shared defaults
    plus per-service). No visible effect yet: the meters stay in Boot's in-memory registry. Unit test: the disabled
@@ -383,3 +386,89 @@ Each step is separately reviewable and keeps OTel as the only SDK and exporter.
    metrics.
 5. **Later:** once the bridge has held through an agent upgrade, decide whether to delete the custom
    circuit-breaker gauge in favour of Resilience4j's (same series).
+
+---
+
+## 10. Implementation and validation (steps 1 and 2)
+
+Decision record: [ADR-0009](adr/0009-micrometer-meters-through-the-otel-agent-bridge.md).
+
+### 10.1 Dependency decisions
+
+| Decision | Why |
+|---|---|
+| No new dependency | Micrometer 1.18 already comes with `spring-boot-starter-actuator` (Boot-managed). `resilience4j-micrometer` 2.4.0 comes with `resilience4j-spring-boot4`. The bridge is part of the agent 2.34.0 that every service already runs |
+| Export through the agent's bridge | Same SDK, OTLP exporter, resource and Collector route as every other metric (section 6) |
+| No `micrometer-registry-otlp` | It's the fallback if the bridge breaks (ADR-0009). Never enabled together with the bridge, so no meter is exported twice |
+| No `micrometer-registry-prometheus`, no Micrometer Tracing | No documented requirement. Metrics are pushed, and the agent owns traces |
+| Existing Actuator reused | Boot's metrics auto-configuration, binders and `PropertiesMeterFilter` do the filtering. No `MeterRegistry` or `MeterFilter` code |
+
+### 10.2 Configuration
+
+| Where | Setting | Effect |
+|---|---|---|
+| `deploy/otel/agent.properties` (also baked into the image) | `otel.instrumentation.micrometer.enabled=true` | The agent adds its `OpenTelemetryMeterRegistry` to Boot's registry. It is the same singleton that it adds to `Metrics.globalRegistry` (checked in the agent's classes), so Boot's filters apply to both paths. `OTEL_INSTRUMENTATION_MICROMETER_ENABLED=false` switches it off |
+| `libs/common`: `org/alim/common/observability/micrometer-meters.properties`, loaded by `MicrometerMeterDefaults` (an `EnvironmentPostProcessor` in `META-INF/spring.factories`) at the lowest precedence | `management.metrics.enable.all=false` + the allow-list below | user, order and product service. A service's `application.yaml` or `MANAGEMENT_METRICS_ENABLE_*` can override any entry. A property source instead of each `application.yaml`, so tests (whose `application.yaml` shadows the main one) see the same meters |
+| `services/api-gateway/src/main/resources/application.yaml` | the same list under `management.metrics.enable` (bracketed keys) | The gateway doesn't use `libs/common`. Its `MicrometerMetersTest` fails if the two lists differ |
+
+Initial allow-list (minimal, to validate the integration):
+
+| Meter | Prometheus series | Services | Gap (section 3) |
+|---|---|---|---|
+| `logback.events` | `logback_events_total{level}` | all | log events by level |
+| `hikaricp.connections.timeout` | `hikaricp_connections_timeout_total{pool}` | user, order, product | pool timeouts |
+| `resilience4j.circuitbreaker.calls` | `resilience4j_circuitbreaker_calls_seconds_{count,sum,bucket}{name,kind}`, `resilience4j_circuitbreaker_calls_max_seconds` | order | breaker call outcomes |
+| `resilience4j.circuitbreaker.not.permitted.calls` | `resilience4j_circuitbreaker_not_permitted_calls_total{name,kind}` | order | calls rejected while open |
+| `resilience4j.retry.calls` | `resilience4j_retry_calls_total{name,kind}` | order | payment retries |
+
+Everything else is not created, including all the duplicates in section 5 and Resilience4j's
+`resilience4j.circuitbreaker.state` (the custom OTel gauge stays the only writer). No `percentiles-histogram` yet:
+nothing takes a quantile of a bridged timer.
+
+Tests (no agent, so they check the registry, not the export):
+- `MicrometerMetersTest` (order-service): the registry holds exactly the five meters.
+- `MicrometerMetersTest` (gateway): the registry holds only `logback.events`, and the allow-list equals libs/common's.
+- `MicrometerMeterDefaultsTest` (libs/common): the defaults are added, and application configuration overrides them.
+
+### 10.3 Validation (2026-12-11, all services in containers)
+
+Setup: `docker compose -f docker-compose.yml -f compose.app.yml up -d --build`, agent 2.34.0, Boot 4.2.0,
+Prometheus 2.54.1. The baseline is the same images with `OTEL_INSTRUMENTATION_MICROMETER_ENABLED=false` (temporary
+override file outside the repository). Traffic through the gateway: 1 registration, 1 failed login, then 60
+(baseline) or 100 (bridge on) orders plus product list reads. All orders got 201. Counted are series with a sample in
+the last 30 s (`/api/v1/series`), so series from earlier containers don't count.
+
+| Job | Series, bridge off | Series, bridge on | Metric names off → on | Micrometer series added |
+|---|---|---|---|---|
+| api-gateway | 247 | 252 | 26 → 27 | `logback_events_total` ×5 |
+| user-service | 208 | 213 | 38 → 39 | `logback_events_total` ×5 |
+| order-service | 191 | 209 | 45 → 51 | `logback_events_total` ×5, `resilience4j_retry_calls_total` ×4, `resilience4j_circuitbreaker_calls_seconds_{count,sum,bucket}` ×2 each, `resilience4j_circuitbreaker_calls_max_seconds` ×3 |
+| product-service | 154 | 159 | 36 → 37 | `logback_events_total` ×5 |
+
+Results:
+- **Micrometer meters reach Prometheus through the Collector** under the right `job`, with the same resource
+  attributes as the agent's metrics (`target_info` unchanged: `deployment_environment_name`, `service_version`,
+  `container_id`, ...). Values are plausible: `resilience4j_retry_calls_total{kind="successful_with_retry"}` = 5 and
+  `resilience4j_circuitbreaker_calls_seconds_count{kind="failed"}` = 5 for 100 orders, about the simulated 10%
+  decline rate after first attempts. `logback_events_total{level="info"}` follows the request log.
+- **No duplicates:** no Micrometer HTTP, JVM, Hikari-state, security, executor or gateway series.
+  `resilience4j_circuitbreaker_state` has 6 series per instance, as before (one writer).
+- **Series growth:** +5 per service, +18 for order-service, against 684 unfiltered in section 5 and the +60–120
+  estimate in section 8.
+- **Not exported yet: `hikaricp_connections_timeout_total` and `resilience4j_circuitbreaker_not_permitted_calls_total`.**
+  `/actuator/metrics` (exposed temporarily on order-service, with the agent) lists exactly the five allow-listed
+  meters, and both counters are registered at 0. The bridge maps a Micrometer `Counter` to a synchronous OTel counter
+  that only records on `increment()`, so the series appears with the first timeout or rejected call. Neither
+  happened in the run: the breaker didn't open, and the pool didn't run out. Function counters (`retry.calls`) are
+  exported from the start. Zero-valued `logback_events_total` levels (`trace`, `debug`, `error`) were exported; why
+  they appear while the other two counters don't was not established.
+- **Timer buckets:** `resilience4j_circuitbreaker_calls_seconds_bucket` has only `le="+Inf"`, as expected without
+  `percentiles-histogram`. The `_max` gauge is named `resilience4j_circuitbreaker_calls_max_seconds` (not
+  `..._seconds_max`).
+- **Alerts unchanged:** all five rules evaluate with `health=ok`. The orders dashboard's queries are unchanged.
+- **No errors:** no bridge, exporter or Collector errors in the logs. Only the usual startup warnings.
+
+Open points for step 3:
+- Alerts on the two lazily created counters must handle the missing series. For example, compare with
+  `absent(...)` or alert on the value itself, since `increase()` misses a series that starts at 1.
+- Add `percentiles-histogram` for `resilience4j.circuitbreaker.calls` before a latency quantile panel uses it.

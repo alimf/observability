@@ -54,6 +54,20 @@ management:
         readiness:
           include: readinessState
 
+  # Which Micrometer meters exist, and so which ones the OpenTelemetry agent's Micrometer bridge exports
+  # (docs/instrumentation-strategy.md, ADR-0009): everything off except what the agent doesn't measure. HTTP server,
+  # HTTP client, spring.cloud.gateway.requests and JVM meters would duplicate the agent's. The same allow-list as
+  # libs/common's micrometer-meters.properties (the gateway doesn't use libs/common; MicrometerMeterAllowListTest
+  # keeps them equal). Entries that match no meter here (Hikari, Resilience4j) are harmless.
+  metrics:
+    enable:
+      all: false
+      "[logback.events]": true
+      "[hikaricp.connections.timeout]": true
+      "[resilience4j.circuitbreaker.calls]": true
+      "[resilience4j.circuitbreaker.not.permitted.calls]": true
+      "[resilience4j.retry.calls]": true
+
 logging:
   structured:
     format:

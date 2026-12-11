@@ -34,6 +34,11 @@ Owns orders and the order assistant. Package root `org.alim.order`; database `or
 and the gauge `resilience4j.circuitbreaker.state{name,state}` read from `CircuitBreakerRegistry`. All of them are
 referenced in `deploy/prometheus/alerts.yml` and `deploy/grafana/dashboards/orders-dashboard.json`.
 
+Resilience4j's own Micrometer meters for `paymentClient` are exported through the agent's bridge (ADR-0009):
+`resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total` and
+`resilience4j_retry_calls_total`. Its `resilience4j.circuitbreaker.state` gauge stays disabled, because
+`OrderMetrics`' gauge has the same name and labels. `MicrometerMetersTest` checks which meters exist.
+
 ## Auth
 
 Resource server only: validates RS256 tokens from user-service via `USER_SERVICE_JWKS_URI` (`jwk-set-uri`), plus

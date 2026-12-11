@@ -11,6 +11,10 @@ Spring Cloud Gateway **server-webflux** (reactive). Package root `org.alim.gatew
   reactive equivalents here when needed.
 - `RequestIdFilter` makes sure every request has `X-Request-Id` and forwards it downstream, where
   `RequestLoggingFilter` puts it into MDC. Keep the header name in sync with `libs/common`.
+- `management.metrics.enable` in `application.yaml` is a copy of libs/common's Micrometer allow-list
+  (ADR-0009). The gateway exports only `logback.events` through the agent's bridge: the agent already measures HTTP
+  per route, so `http.server.requests` and `spring.cloud.gateway.requests` stay off. `MicrometerMetersTest` keeps the
+  two lists equal.
 - Reactive code only: no blocking calls (`block()`, JDBC, `Thread.sleep`) on request paths.
 - A new backend route also needs the service URL env var with a localhost default, a request in
   `http/api-gateway.http`, and a README row.
