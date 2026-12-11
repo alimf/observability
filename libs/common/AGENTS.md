@@ -16,6 +16,10 @@ Shared, auto-configured platform code for every **servlet** service (`CommonAuto
   `app.security.public-paths` (`"<pattern>"` or `"<METHOD> <pattern>"`), authorities from the `roles` claim →
   `ROLE_*`, and 401/403 as ProblemDetail. A service that defines its own `SecurityFilterChain` opts out.
 - `CurrentUser.id(jwt)`: the acting user's UUID (token `sub`). A malformed subject is a 401.
+- `MicrometerMeterDefaults` (`EnvironmentPostProcessor`, registered in `META-INF/spring.factories`): adds
+  `observability/micrometer-meters.properties` at the lowest precedence. That file is the allow-list of Micrometer
+  meters the agent's bridge may export (`management.metrics.enable.all=false` plus named meters; ADR-0009). Keep it
+  equal to the list in `services/api-gateway`'s `application.yaml` (the gateway's `MicrometerMetersTest` checks).
 
 ## Rules for changing it
 

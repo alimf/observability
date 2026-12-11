@@ -70,9 +70,10 @@ files, never the `CLAUDE.md` stubs that import them.
 - `docs/dockerization.md` (*Proposed*): current build/runtime requirements and the plan for containerizing the
   services (opt-in `compose.app.yml`, host `bootRun` workflow unchanged). Read it before adding a Dockerfile or
   touching container configuration.
-- `docs/instrumentation-strategy.md` (*Proposed*): instrumentation inventory, gaps, and the OpenTelemetry-versus-
-  Micrometer ownership matrix (OTel stays primary; Micrometer meters exported only through the agent's bridge,
-  filtered). Read it before adding a meter, enabling Micrometer export or touching metric dependencies.
+- `docs/instrumentation-strategy.md` (*Accepted*, ADR-0009): instrumentation inventory, gaps, and the
+  OpenTelemetry-versus-Micrometer ownership matrix (OTel stays primary; Micrometer meters exported only through the
+  agent's bridge, allow-listed), plus the validation results (§10). Read it before adding a meter, exporting another
+  Micrometer meter or touching metric dependencies.
 - `docs/adr/`: Architecture Decision Records. Follow accepted ADRs. A change that contradicts one needs a new,
   superseding ADR in the same change (see `docs/adr/README.md`). ADRs marked *Proposed* are the default plan but
   aren't confirmed yet: say so when you rely on one.
@@ -198,8 +199,11 @@ changing the module. Summary:
 ## Local stack wiring
 
 Telemetry is vendor-neutral OpenTelemetry end to end. Code uses only the OTel **API** (`libs/common` exposes it; no
-Micrometer registry, tracing bridge or exporter dependencies). The **SDK** is the OpenTelemetry Java agent, resolved by
-the `otelAgent` Gradle configuration in the root `build.gradle` and attached by each service's `bootRun` together with
+Micrometer registry, tracing bridge or exporter dependencies). Library Micrometer meters (Logback, Hikari timeouts,
+Resilience4j) reach the same pipeline through the agent's Micrometer bridge
+(`otel.instrumentation.micrometer.enabled`), limited by the `management.metrics.enable.*` allow-list in `libs/common`
+and the gateway (ADR-0009). The **SDK** is the OpenTelemetry Java agent, resolved by the `otelAgent` Gradle
+configuration in the root `build.gradle` and attached by each service's `bootRun` together with
 `deploy/otel/agent.properties` (OTLP http/protobuf for traces, metrics, logs, to the agent's default
 `http://localhost:4318`; the container image bakes in the same file, so keep it environment-independent; standard
 `OTEL_*` env vars override, e.g. `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER=parentbased_traceidratio` +

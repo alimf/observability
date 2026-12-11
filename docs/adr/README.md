@@ -13,6 +13,7 @@ based on Michael Nygard's ADR template.
 | [0006](0006-order-snapshots-product-and-price.md) | Orders keep immutable product and price snapshots | Accepted |
 | [0007](0007-synchronous-order-orchestration-with-reservations.md) | Synchronous order orchestration with expiring stock reservations | Proposed |
 | [0008](0008-internal-apis-and-service-authentication.md) | Internal APIs and service-to-service authentication | Proposed |
+| [0009](0009-micrometer-meters-through-the-otel-agent-bridge.md) | Micrometer meters exported through the OpenTelemetry agent's bridge, allow-listed | Accepted |
 
 The overall picture is in [`docs/architecture/service-boundaries.md`](../architecture/service-boundaries.md).
 
