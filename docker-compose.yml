@@ -139,7 +139,7 @@ services:
       retries: 3
 
   # Log storage. Distroless image (no shell/wget), so no in-container healthcheck;
-  # readiness is http://localhost:3100/ready and Prometheus scrapes its /metrics.
+  # readiness is http://localhost:3100/ready. Prometheus doesn't scrape it (only the Collector, job otel-collector).
   loki:
     image: grafana/loki:3.7.9
     command: [ "-config.file=/etc/loki/loki.yaml" ]

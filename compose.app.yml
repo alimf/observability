@@ -27,6 +27,13 @@ x-app: &app
     - /tmp:exec                   # exec: Netty extracts and loads its native transport library from /tmp
   stop_grace_period: 40s          # more than Spring's 30s graceful-shutdown phase
   restart: on-failure             # e.g. after -XX:+ExitOnOutOfMemoryError
+  # Logs go to stdout as ECS JSON (`docker compose logs`) and, through the agent, to Loki over OTLP. Nothing ships
+  # Docker's copy (D13), so it is only rotated here: at most 3 x 10 MB per container.
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
   # Started, not healthy: the Collector has no healthcheck (distroless), and none is needed. The agent exports
   # asynchronously and retries, and liveness never depends on telemetry.
   depends_on: &app-depends-on

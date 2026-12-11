@@ -1,0 +1,59 @@
+# promtool unit tests for the "telemetry" alerts in alerts.yml. Run (README "Observability checks"):
+#   docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
+#     test rules /p/tests/telemetry-rules.test.yml
+# The Collector's counters have no _total suffix (its Prometheus endpoint, scraped as job "otel-collector").
+rule_files:
+  - ../alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+
+  # Loki rejects logs for a while; Tempo keeps working. Then nothing more fails, and the alert resolves.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records{job="otel-collector",instance="otel-collector:8888",exporter="otlphttp/loki"}'
+        values: '0 0 0 40 80 80 80 80 80 80 80 80 80'
+      # The same exporter also exposes counters for its other signals (identical labels apart from the name).
+      - series: 'otelcol_exporter_send_failed_spans{job="otel-collector",instance="otel-collector:8888",exporter="otlphttp/loki"}'
+        values: '0x12'
+      - series: 'otelcol_exporter_send_failed_metric_points{job="otel-collector",instance="otel-collector:8888",exporter="otlphttp/loki"}'
+        values: '0x12'
+      - series: 'otelcol_exporter_send_failed_spans{job="otel-collector",instance="otel-collector:8888",exporter="otlphttp/tempo"}'
+        values: '0x12'
+      - series: 'otelcol_receiver_refused_metric_points{job="otel-collector",instance="otel-collector:8888",receiver="otlp",transport="http"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: TelemetryDataLost
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: TelemetryDataLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: otlphttp/loki
+              signal: log_records
+            exp_annotations:
+              summary: "Telemetry lost in the OTel Collector (otlphttp/loki, log_records)"
+              description: "80 log_records were dropped in the last 5 minutes. An exporter that fails means its backend (Tempo, Prometheus, Loki) is down or rejecting data; a refusing receiver means the Collector hit its memory limit. Check `docker compose logs otel-collector`."
+      - eval_time: 12m
+        alertname: TelemetryDataLost
+        exp_alerts: []
+
+  # The memory limiter refuses metric points.
+  - interval: 1m
+    input_series:
+      - series: 'otelcol_receiver_refused_metric_points{job="otel-collector",instance="otel-collector:8888",receiver="otlp",transport="http"}'
+        values: '0 0 0 0 30 30 30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TelemetryDataLost
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              receiver: otlp
+              signal: metric_points
+            exp_annotations:
+              summary: "Telemetry lost in the OTel Collector (otlp, metric_points)"
+              description: "30 metric_points were dropped in the last 5 minutes. An exporter that fails means its backend (Tempo, Prometheus, Loki) is down or rejecting data; a refusing receiver means the Collector hit its memory limit. Check `docker compose logs otel-collector`."

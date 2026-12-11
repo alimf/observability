@@ -946,6 +946,262 @@
         "mode": "markdown",
         "content": "**Caches:** none in the services, so no cache hit/miss panels. **Application executors:** nothing runs on Boot's task executors (no `@Async`), so their metrics are off; request-thread utilization above is the executor that serves traffic. **HTTP and JVM:** owned by the agent (`http_server_request_duration_seconds`, `jvm_*`). Ownership and limits: `docs/instrumentation-strategy.md` sections 12 and 13."
       }
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "Telemetry pipeline (OTel Collector, scraped as job otel-collector)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Received per signal",
+      "description": "Items per second the Collector accepted over OTLP from all services, host-run or containerized.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(otelcol_receiver_accepted_spans{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "spans"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(rate(otelcol_receiver_accepted_metric_points{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "metric_points"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "sum(rate(otelcol_receiver_accepted_log_records{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "log_records"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Sent per backend",
+      "description": "Items per second delivered to Tempo, Prometheus and Loki.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (exporter) (rate(otelcol_exporter_sent_spans{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} spans"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (exporter) (rate(otelcol_exporter_sent_metric_points{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} metric_points"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "sum by (exporter) (rate(otelcol_exporter_sent_log_records{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} log_records"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Lost and queued",
+      "description": "Items an exporter gave up on or a receiver refused in the last 5 minutes (TelemetryDataLost fires above 0), and exporter queue usage.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (exporter) (increase(otelcol_exporter_send_failed_spans{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} failed spans / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (exporter) (increase(otelcol_exporter_send_failed_metric_points{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} failed metric_points / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "sum by (exporter) (increase(otelcol_exporter_send_failed_log_records{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{exporter}} failed log_records / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "D",
+          "expr": "sum by (receiver) (increase(otelcol_receiver_refused_spans{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{receiver}} refused spans / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "E",
+          "expr": "sum by (receiver) (increase(otelcol_receiver_refused_metric_points{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{receiver}} refused metric_points / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "F",
+          "expr": "sum by (receiver) (increase(otelcol_receiver_refused_log_records{job=\"otel-collector\"}[5m]))",
+          "legendFormat": "{{receiver}} refused log_records / 5m"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "G",
+          "expr": "max by (exporter) (otelcol_exporter_queue_size{job=\"otel-collector\"}) / max by (exporter) (otelcol_exporter_queue_capacity{job=\"otel-collector\"})",
+          "legendFormat": "{{exporter}} queue used (ratio)"
+        }
+      ]
     }
   ]
 }
