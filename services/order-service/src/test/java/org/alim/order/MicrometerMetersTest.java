@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +16,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Timer;
 
 import org.alim.order.service.OrderRepository;
@@ -57,6 +59,10 @@ class MicrometerMetersTest {
             "tomcat.connections.current",
             "tomcat.connections.keepalive.current",
             "tomcat.connections.config.max");
+
+    // UUIDs (user, order, request ids), e-mail addresses, long numbers and hex ids (trace/span ids).
+    private static final Pattern IDENTIFIER =
+            Pattern.compile("(?i).*([0-9a-f]{8}-[0-9a-f]{4}-|@|\\d{6,}|\\b[0-9a-f]{16,}\\b).*");
 
     @Autowired
     private MeterRegistry registry;
@@ -159,5 +165,20 @@ class MicrometerMetersTest {
                 .isEqualTo(millis(10, 100, 1000, 10_000, 60_000));
         assertThat(bucketsOfProbe("gen_ai.client.operation"))
                 .isEqualTo(millis(500, 1000, 2000, 5000, 10_000, 20_000, 30_000, 60_000));
+    }
+
+    @Test
+    void noTagCarriesAnIdentifier() {
+
+        // The repository was just called with random UUIDs: arguments must never become tag values.
+        meterNames();
+
+        for (Meter meter : registry.getMeters()) {
+            for (Tag tag : meter.getId().getTags()) {
+                assertThat(tag.getValue())
+                        .as("%s{%s}", meter.getId().getName(), tag.getKey())
+                        .doesNotMatch(IDENTIFIER);
+            }
+        }
     }
 }

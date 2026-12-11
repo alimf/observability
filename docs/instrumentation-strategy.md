@@ -2,8 +2,9 @@
 
 **Status:** Accepted (2026-12-11). Steps 1 and 2 of the plan (section 9) are implemented, with an allow-list
 instead of the deny-list sketched in section 6 (ADR-0009). Section 10 has the configuration and the measured
-results. Section 11 extends the allow-list to the operational gaps family by family, and is the current ownership
-reference. Sections 2 to 8 describe the state before the change.
+results. Section 11 extends the allow-list to the operational gaps family by family. Section 12 reviews the combined
+instrumentation and is the current ownership reference (ADR-0010). Sections 2 to 8 describe the state before the
+change.
 
 **Summary.** OpenTelemetry stays the primary framework:
 - the Java agent is the only SDK and exporter;
@@ -34,6 +35,7 @@ Contents:
 9. [Implementation plan](#9-implementation-plan)
 10. [Implementation and validation (steps 1 and 2)](#10-implementation-and-validation-steps-1-and-2)
 11. [Selective instrumentation of the operational gaps](#11-selective-instrumentation-of-the-operational-gaps)
+12. [Ownership review: final matrix, filters and inventory](#12-ownership-review-final-matrix-filters-and-inventory)
 
 ---
 
@@ -571,3 +573,158 @@ Results:
 
 Follow-ups: dashboards and alerts for the new signals (section 8; e.g. busy/max threads above 80%, repository p95,
 token usage), and `executor`, cache and Resilience4j module entries when those components appear.
+
+---
+
+## 12. Ownership review: final matrix, filters and inventory
+
+A review of the combined instrumentation (agent, OTel API, Micrometer through the bridge) for duplicates, units,
+temporality, identity and label cardinality, with an inventory before and after under the same traffic. Decision
+record: [ADR-0010](adr/0010-metric-ownership-enforced-per-layer.md).
+
+### 12.1 Method
+
+- **Traffic** (through the gateway): 5 users, each with registration, duplicate registration (409), invalid
+  registration (400), failed and successful login, profile read with and without a token, 20 orders (create, read,
+  every 5th cancelled), 20 catalogue reads, order list, invalid order (400), order without a token (401), another
+  user's order (404), unknown order and product (404), unknown route (404). Total: 100 orders, 389 requests. Both runs
+  got identical status counts.
+- **Runs:** each on freshly recreated containers (same images apart from the change), measured once the hourly
+  cleanup's first run (1 minute after start) had been exported. **Active series** = series of the four service jobs
+  with a sample after the traffic started (`/api/v1/series`), so earlier containers don't count.
+- Prometheus 2.54 stores no type or unit metadata for OTLP-pushed series. Types and units below come from the
+  instruments.
+
+### 12.2 Findings
+
+| Requirement | Finding | Action |
+|---|---|---|
+| HTTP requests counted or timed once | **No Micrometer HTTP meter** exists (`http.server.requests`, `http.client.requests`, `spring.cloud.gateway.requests` and `tomcat.global.*` aren't allow-listed), and each service has one server timer. **But the gateway timed every proxied request twice:** the server timer (`http_route` = route id) and the client timer (`server_address` = the same backend), with identical label sets 1:1: 255 series. Health probes made up 68 server series (17 per service) and inflated request rates | Collector filter (ADR-0010): drop the gateway's `http.client.request.duration`, and `http.server.request.duration` data points with `http.route` `/actuator/…`. Spans unchanged |
+| JVM and process: one source | **Agent only:** `jvm.memory.*`, `jvm.gc.duration`, `jvm.thread.count`, `jvm.class.*`, `jvm.cpu.*`. Micrometer's `jvm.*`, `process.*`, `system.*` aren't allow-listed. The agent's experimental runtime telemetry (buffers, file descriptors) stays off. No process metrics are exported: a gap, not a duplicate (section 3) | none |
+| Connection pool: no overlap | Agent owns state, pending requests and wait, create and use time (`db_client_connections_*`). Micrometer only `hikaricp.connections.timeout`, which the agent lacks | none |
+| Executors instrumented once | Nothing instruments them: Micrometer `executor.*` is off (idle pools, section 11), and the agent's executor instrumentation only propagates context | none |
+| Names, units, types consistent | Durations are `_seconds` histograms everywhere, **except the agent's pool timers in milliseconds** (`db_client_connections_*_time_milliseconds`, legacy experimental semconv; see 12.6). Counters end in `_total`. Bridged timers in seconds (`base-time-unit` pinned). No metric name has two writers (`resilience4j_circuitbreaker_state` stays with one) | pinned `otel.instrumentation.micrometer.base-time-unit=s`; pool unit documented |
+| Temporality and aggregation compatible | The agent exports **cumulative** (Prometheus 2.x's OTLP receiver drops delta) and **explicit-bucket** histograms (stored as classic `_bucket` series; exponential would need native histograms). Both were defaults, unpinned | pinned `otel.exporter.otlp.metrics.temporality.preference=cumulative` and `.default.histogram.aggregation=explicit_bucket_histogram` |
+| Service identity consistent | Identical `service.name` in Prometheus (`job`), Loki (`service_name`) and Tempo (`resource.service.name`): `api-gateway`, `user-service`, `order-service`, `product-service`. The same `service.instance.id` is the Prometheus `instance` and Loki's `service_instance_id`. `deployment_environment_name=local` on metrics and logs (Collector default). `service.version` on all | none |
+| No unbounded labels | Across all 1,553 series, the only identifier-shaped value is `instance` (one UUID per process, by design). No user, order, request or trace id, no e-mail, no raw path (`http_route` is the template: `/api/v1/orders/{id}`). Custom meters use constant attributes. `requestId`, `trace_id`, `span_id` are Loki structured metadata, not labels (Loki's indexed labels: `service_name`, `service_instance_id`, `deployment_environment_name`) | test guard: `MicrometerMetersTest.noTagCarriesAnIdentifier` |
+| Dashboards, recording rules, alerts | No recording rules exist. The 5 alerts and 8 dashboard queries use `target_info`, `orders_*`, `users_*` and `resilience4j_circuitbreaker_state`, none of which changed | verified after the change (12.5) |
+
+### 12.3 Final ownership matrix
+
+| Area | Owner | Exported as (Prometheus) | Not exported (other source) |
+|---|---|---|---|
+| HTTP server, per service and per gateway route | Agent | `http_server_request_duration_seconds` (no `/actuator/` routes) | Micrometer `http.server.requests`, `spring.cloud.gateway.requests`, `tomcat.global.*`; probe data points (Collector) |
+| HTTP client from a service (JWKS fetch) | Agent | `http_client_request_duration_seconds` (order, product) | Micrometer `http.client.requests` |
+| HTTP client from the gateway to services | – (the server timer per route covers it) | – | agent `http.client.request.duration` (Collector filter) |
+| JVM memory, GC, threads, classes, CPU | Agent | `jvm_*` | Micrometer `jvm.*`, `process.cpu.*`; agent experimental runtime telemetry |
+| Process and OS (files, uptime, load), JVM buffers | – (gap, section 3) | – | Micrometer `process.*`, `system.*`, `jvm.buffer.*` (not allow-listed) |
+| Connection pool state, pending, wait/create/use time | Agent | `db_client_connections_*` | Micrometer `hikaricp.*` (except timeout), `jdbc.connections.*` |
+| Connection pool timeouts | Micrometer | `hikaricp_connections_timeout_total` | – |
+| JDBC statements | Agent | spans only | agent `db.client.operation.duration` (database semconv opt-in not enabled) |
+| Repository calls | Micrometer | `spring_data_repository_invocations_seconds_*` | – |
+| Executors | – (idle) | – | Micrometer `executor.*` |
+| Scheduled tasks | Micrometer | `tasks_scheduled_execution_seconds_*` | – |
+| Tomcat request threads and connections | Micrometer | `tomcat_threads_*`, `tomcat_connections_*` | Micrometer `tomcat.sessions.*`, `tomcat.cache.*`, `tomcat.servlet.*` |
+| Resilience4j outcomes, failure rate, retries | Micrometer | `resilience4j_circuitbreaker_calls_seconds_*`, `_not_permitted_calls_total`, `_failure_rate`, `resilience4j_retry_calls_total` | Micrometer `.slow.*`, `.buffered.calls` |
+| Circuit-breaker state | OTel API (`OrderMetrics`) | `resilience4j_circuitbreaker_state` | Micrometer's identical gauge |
+| Spring AI | Micrometer | `gen_ai_client_operation_seconds_*`, `gen_ai_client_token_usage_total` | – |
+| Log events by level | Micrometer | `logback_events_total` | – (log records themselves: agent → Loki) |
+| Business | OTel API | `orders_*`, `users_*` | – |
+| Telemetry pipeline health | Agent SDK | `otlp_exporter_seen_total`, `otlp_exporter_exported_total`, `processedSpans_total`, `processedLogs_total`, `queueSize_ratio` | – |
+| Resource / liveness | Prometheus OTLP receiver | `target_info` | – |
+| Traces, logs | Agent | Tempo, Loki | Micrometer Tracing (not on the classpath) |
+
+### 12.4 Everything disabled or filtered
+
+| Layer | Mechanism | What |
+|---|---|---|
+| Micrometer | `management.metrics.enable.all=false` (Boot's `PropertiesMeterFilter`, a `MeterFilter`), allow-list in `libs/common` and the gateway | every Micrometer meter except the 12 allow-listed families (section 11) |
+| Agent | not enabled: `otel.instrumentation.runtime-telemetry.emit-experimental-telemetry`, `otel.jmx.target.system`, `otel.semconv-stability.opt-in=database` | experimental JVM/process metrics, JMX-based Tomcat/JVM metrics, statement-level DB metrics and new pool names |
+| Spring Cloud Gateway | `spring.cloud.gateway.server.webflux.metrics.enabled` and `httpclient.pool.metrics` left at `false` | gateway route timer, Reactor Netty pool meters |
+| Collector | `filter/metric-ownership` (`deploy/otel/collector.yaml`) | the gateway's `http.client.request.duration`; `http.server.request.duration` data points with `http.route` `/actuator/…` |
+
+Settings pinned in `deploy/otel/agent.properties` (all equal to today's defaults, pinned because the pipeline depends
+on them): `otel.exporter.otlp.metrics.temporality.preference=cumulative`,
+`otel.exporter.otlp.metrics.default.histogram.aggregation=explicit_bucket_histogram`,
+`otel.instrumentation.micrometer.base-time-unit=s`. The SDK's per-instrument cardinality limit stays at its default
+(2,000, `otel.java.metrics.cardinality.limit`); the largest instrument here has 272 series.
+
+### 12.5 Inventory before and after
+
+Active series per metric family and job, same traffic. Owners as in 12.3.
+
+| Family (Prometheus) | Owner | gateway | user | order | product | Before | After |
+|---|---|---|---|---|---|---|---|
+| `http_server_request_duration_seconds` | Agent | 289 → 272 | 153 → 136 | 136 → 119 | 51 → 34 | 629 | 561 |
+| `http_client_request_duration_seconds` | Agent | 255 → 0 | 0 | 17 | 0 | 272 | 17 |
+| `spring_data_repository_invocations_seconds` | Micrometer (bridge) | 0 | 48 | 48 | 24 | 120 | 120 |
+| `jvm_gc_duration_seconds` | Agent | 14 | 14 | 14 | 14 | 56 | 56 |
+| `db_client_connections_wait_time_milliseconds` | Agent | 0 | 18 | 18 | 18 | 54 | 54 |
+| `db_client_connections_create_time_milliseconds` | Agent | 0 | 18 | 18 | 18 | 54 | 54 |
+| `db_client_connections_use_time_milliseconds` | Agent | 0 | 18 | 18 | 18 | 54 | 54 |
+| `jvm_memory_committed_bytes` | Agent | 8 | 8 | 8 | 8 | 32 | 32 |
+| `jvm_memory_used_bytes` | Agent | 8 | 8 | 8 | 8 | 32 | 32 |
+| `resilience4j_circuitbreaker_calls_seconds` | Micrometer (bridge) | 0 | 0 | 24 | 0 | 24 | 24 |
+| `jvm_thread` | Agent | 5 | 6 | 6 | 6 | 23 | 23 |
+| `logback_events` | Micrometer (bridge) | 5 | 5 | 5 | 5 | 20 | 20 |
+| `jvm_memory_limit_bytes` | Agent | 5 | 5 | 5 | 5 | 20 | 20 |
+| `orders_creation_duration_seconds` | OTel API (custom) | 0 | 0 | 12 | 0 | 12 | 12 |
+| `jvm_memory_used_after_last_gc_bytes` | Agent | 3 | 3 | 3 | 3 | 12 | 12 |
+| `otlp_exporter_exported` | Agent SDK | 3 | 3 | 3 | 3 | 12 | 12 |
+| `otlp_exporter_seen` | Agent SDK | 3 | 3 | 3 | 3 | 12 | 12 |
+| `spring_data_repository_invocations_max_seconds` | Micrometer (bridge) | 0 | 4 | 4 | 2 | 10 | 10 |
+| `queueSize_ratio` | Agent SDK | 2 | 2 | 2 | 2 | 8 | 8 |
+| `tasks_scheduled_execution_seconds` | Micrometer (bridge) | 0 | 0 | 8 | 0 | 8 | 8 |
+| `db_client_connections_usage` | Agent | 0 | 2 | 2 | 2 | 6 | 6 |
+| `resilience4j_circuitbreaker_state` | OTel API (custom) | 0 | 0 | 6 | 0 | 6 | 6 |
+| `jvm_class` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `jvm_cpu_recent_utilization_ratio` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `jvm_class_loaded` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `target_info` | Prometheus (resource) | 1 | 1 | 1 | 1 | 4 | 4 |
+| `jvm_cpu` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `processedSpans` | Agent SDK | 1 | 1 | 1 | 1 | 4 | 4 |
+| `processedLogs` | Agent SDK | 1 | 1 | 1 | 1 | 4 | 4 |
+| `jvm_cpu_time_seconds` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `resilience4j_retry_calls` | Micrometer (bridge) | 0 | 0 | 4 | 0 | 4 | 4 |
+| `jvm_class_unloaded` | Agent | 1 | 1 | 1 | 1 | 4 | 4 |
+| `tomcat_threads_config_max` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `db_client_connections_max` | Agent | 0 | 1 | 1 | 1 | 3 | 3 |
+| `tomcat_threads_current` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `tomcat_threads_busy` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `resilience4j_circuitbreaker_calls_max_seconds` | Micrometer (bridge) | 0 | 0 | 3 | 0 | 3 | 3 |
+| `tomcat_connections_keepalive_current` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `tomcat_connections_current` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `db_client_connections_idle_min` | Agent | 0 | 1 | 1 | 1 | 3 | 3 |
+| `db_client_connections_pending_requests` | Agent | 0 | 1 | 1 | 1 | 3 | 3 |
+| `tomcat_connections_config_max` | Micrometer (bridge) | 0 | 1 | 1 | 1 | 3 | 3 |
+| `users_logins` | OTel API (custom) | 0 | 2 | 0 | 0 | 2 | 2 |
+| `tasks_scheduled_execution_max_seconds` | Micrometer (bridge) | 0 | 0 | 1 | 0 | 1 | 1 |
+| `users_registered` | OTel API (custom) | 0 | 1 | 0 | 0 | 1 | 1 |
+| `orders_payment_success` | OTel API (custom) | 0 | 0 | 1 | 0 | 1 | 1 |
+| `resilience4j_circuitbreaker_failure_rate` | Micrometer (bridge) | 0 | 0 | 1 | 0 | 1 | 1 |
+| `orders_created` | OTel API (custom) | 0 | 0 | 1 | 0 | 1 | 1 |
+| **Total** | | 609 → 337 | 339 → 322 | 397 → 380 | 208 → 191 | **1553** | **1230** |
+
+By owner: agent 1,277 → 954, Micrometer through the bridge 209 → 209, agent SDK 40 → 40, OTel API (custom) 23 → 23,
+`target_info` 4 → 4. **Total 1,553 → 1,230 (−323, −20.8%)**; api-gateway alone 609 → 337 (−45%).
+
+Checked after the change:
+- All 5 alert rules `health=ok`; every dashboard and alert expression returns data. The exceptions are the
+  failure-rate queries: no order creation failed in either run, so `orders_creation_failures_total` has no series
+  yet. That's the same before and after.
+- Tempo still has the gateway's client spans and the probe requests (traces in the last 10 minutes: 500+ and 215).
+- No Collector errors; the filter is in the metrics pipeline only (traces and logs are untouched).
+
+### 12.6 Remaining volume and known inconsistencies
+
+| Item | Series | Why it stays |
+|---|---|---|
+| `http_server_request_duration_seconds` | 561 (46%) | The main request signal: route × method × status × 17 buckets. The buckets are the agent's semconv defaults (5 ms–10 s) |
+| `db_client_connections_{wait,create,use}_time_milliseconds` | 162 | Agent-owned pool timers in **milliseconds** (the older experimental semconv). Divide by 1,000 in queries. They become `db.client.connection.*` in seconds when the agent defaults to the stable database semconv, or with `otel.semconv-stability.opt-in=database`. That opt-in also changes JDBC span attributes and adds a statement-level duration metric, so it needs its own decision |
+| `spring_data_repository_invocations_seconds` | 120 | Per repository method; bounded by the code |
+| Micrometer `*_max_seconds` gauges | 14 | The bridge exports Micrometer's time-window max next to each timer. Small, and it shows outliers above the top bucket |
+| SDK self-metrics (`processedSpans_total`, `queueSize_ratio`, …) | 40 | The only signal of dropped spans and logs. Their camelCase names come from the SDK |
+| Short names from the Prometheus translation | – | `jvm.thread.count`, `jvm.class.count` and `jvm.cpu.count` appear as `jvm_thread`, `jvm_class` and `jvm_cpu` after Prometheus 2.x's OTLP translation. Query them under those names |
+
+Re-run the inventory after an agent, Boot or Prometheus upgrade, or before adding a filter or a Micrometer meter:
+the method in 12.1, comparing active series per family.

@@ -25,6 +25,22 @@ processors:
         value: local
         action: insert
 
+  # Metric ownership (docs/instrumentation-strategy.md section 12): drops agent metrics that time a request a second
+  # time or that aren't traffic. They can't be switched off at the source without losing spans (the agent has no
+  # per-metric switch). Only these two; everything else passes. Keep in sync with the strategy's section 12.
+  filter/metric-ownership:
+    error_mode: ignore
+    metrics:
+      metric:
+        # The gateway's client timer measures each proxied request again: its server timer (http_route = route id)
+        # has the same requests 1:1, and the backend's server timer has them as the next hop. Client spans (and
+        # traceparent propagation) are unaffected. Other services keep their client timer (JWKS fetch).
+        - 'name == "http.client.request.duration" and resource.attributes["service.name"] == "api-gateway"'
+      datapoint:
+        # Health probes (Compose healthchecks, Kubernetes probes) aren't user traffic and inflate request rates.
+        # Their outcome is visible to the orchestrator, and each probe is still traced.
+        - 'metric.name == "http.server.request.duration" and IsMatch(attributes["http.route"], "^/actuator/")'
+
   batch:
     timeout: 5s
 
@@ -64,7 +80,7 @@ service:
       exporters: [ otlphttp/tempo ]
     metrics:
       receivers: [ otlp ]
-      processors: [ memory_limiter, resource/defaults, batch ]
+      processors: [ memory_limiter, resource/defaults, filter/metric-ownership, batch ]
       exporters: [ otlphttp/prometheus ]
     logs:
       receivers: [ otlp ]
