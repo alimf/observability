@@ -14,6 +14,9 @@ Background-task notifications are not logged (nobody typed them). Git operations
 and prompts that only ask for git work ("commit and push", "open a PR", "merge the PR", "delete the branch"), or for
 git work after a short follow-up of at most FOLLOW_UP_WORDS words ("yes fix the test, then commit, push and open a PR").
 A prompt that asks for more work than that ("add the flag to the gateway, commit and push") is kept whole.
+Local-environment housekeeping is not logged either: `!docker ...` commands, prompts that only stop or remove Docker
+things ("stop the containers", "remove the images too", "prune the build cache too"), and a bare confirmation right
+after one ("yes remove them"). They change no project file, so no commit needs to point at them.
 """
 import datetime
 import glob
@@ -21,6 +24,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'prompts')
@@ -50,6 +54,18 @@ origin up again with just me for latest current one""".split())
 FOLLOW_UP_WORDS = 3
 
 
+# Local-environment housekeeping: stopping or removing Docker things. The nouns are Docker-specific ("build cache",
+# not "cache"), and at most HOUSEKEEPING_EXTRA_WORDS other words may stand next to them, so code work such as
+# "remove the cache from ProductService" stays in the log.
+HOUSEKEEPING_SHELL_COMMANDS = {'docker'}
+HOUSEKEEPING_VERBS = re.compile(r"\b(?:stop\w*|start\w*|restart\w*|remov\w*|delet\w*|prun\w*|clean\w*|clear\w*"
+                                r"|purge\w*|wip\w*|kill\w*|shut|tear|down|rm|rmi)\b", re.I)
+HOUSEKEEPING_NOUNS = re.compile(r"\b(?:build\s+cache|containers?|volumes?|images?|networks?|docker|compose|stack)\b",
+                                re.I)
+CONFIRMATION = re.compile(r"^\s*(?:yes|y|yeah|yep|ok|okay|sure|go ahead)\b", re.I)
+HOUSEKEEPING_EXTRA_WORDS = 1
+
+
 def is_system_event(text):
     """Background-task notifications reach the hook like prompts, but nobody typed them."""
     return text.lstrip().startswith('<task-notification>')
@@ -69,12 +85,32 @@ def is_git_operation(text):
     return sum(word not in FILLER for word in rest) <= FOLLOW_UP_WORDS
 
 
+def is_housekeeping(text, after_housekeeping=False):
+    """True for a prompt that only stops or removes Docker things, or confirms such a request right after one."""
+    text = text.strip()
+    if text.startswith('!'):
+        words = text[1:].split()
+        return bool(words) and words[0] in HOUSEKEEPING_SHELL_COMMANDS
+    if text.startswith('/') or not HOUSEKEEPING_VERBS.search(text):
+        return False
+    rest = re.findall(r"[a-z0-9']+", HOUSEKEEPING_NOUNS.sub(' ', HOUSEKEEPING_VERBS.sub(' ', text.lower())))
+    if sum(word not in FILLER for word in rest) > HOUSEKEEPING_EXTRA_WORDS:
+        return False
+    return bool(HOUSEKEEPING_NOUNS.search(text)) or (after_housekeeping and bool(CONFIRMATION.match(text)))
+
+
+def housekeeping_marker(session_id):
+    """Remembers, between hook runs, that the session's last prompt was housekeeping (for "yes remove them")."""
+    return os.path.join(tempfile.gettempdir(), f"prompts-housekeeping-{short(session_id)}")
+
+
 README_HEAD = """# Prompts
 
 The prompts typed into AI coding agents while building this project, one file per session, oldest first.
 Slash commands (`/init`, ...) and `!` shell commands are listed too, marked as commands. Git operations
 (`!git`/`!gh` commands, `/ship`, and prompts that only say "commit", "push", "open a PR", "merge", ..., perhaps after
-a short follow-up like "yes fix the test, then commit and push") are left out.
+a short follow-up like "yes fix the test, then commit and push") are left out, and so is local-environment
+housekeeping (`!docker` commands, "stop the containers", "remove the images too", "yes remove them" right after).
 
 New prompts are appended automatically by a Claude Code hook (`.claude/settings.json` →
 `scripts/prompts.py record`). Don't edit these files by hand; see the "Prompt log" convention in `AGENTS.md`.
@@ -176,6 +212,12 @@ def record(raw_session=None):
             prompt, session_id = data.get('prompt') or '', data.get('session_id') or 'unknown'
         if not prompt.strip() or is_system_event(prompt) or is_git_operation(prompt):
             return
+        marker = housekeeping_marker(session_id)
+        if is_housekeeping(prompt, os.path.exists(marker)):
+            open(marker, 'w').close()
+            return
+        if os.path.exists(marker):
+            os.remove(marker)
         now = datetime.datetime.now()
         os.makedirs(OUT, exist_ok=True)
         path = session_file(session_id, now)
@@ -203,7 +245,15 @@ def rebuild():
     for session_id, items in sessions.items():
         for old in glob.glob(os.path.join(OUT, f"*-{short(session_id)}.md")):
             os.remove(old)
-        items = sorted((e for e in items if not is_git_operation(e.get('display', ''))), key=lambda e: e['timestamp'])
+        kept, after_housekeeping = [], False
+        for e in sorted(items, key=lambda e: e['timestamp']):
+            text = e.get('display', '')
+            if is_git_operation(text):
+                continue
+            after_housekeeping = is_housekeeping(text, after_housekeeping)
+            if not after_housekeeping:
+                kept.append(e)
+        items = kept
         if not items:
             continue
         start = datetime.datetime.fromtimestamp(items[0]['timestamp'] / 1000)
