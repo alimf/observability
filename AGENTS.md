@@ -213,7 +213,10 @@ tests and plain `java -jar` runs have no agent, so the API is a no-op there.
 
 The OTel Collector (`deploy/otel/collector.yaml`) is the only thing that knows the backends: traces → Tempo (OTLP),
 metrics → Prometheus' OTLP receiver (`--web.enable-otlp-receiver`, no scrape jobs for the services), logs → Loki's
-`/otlp` endpoint. To change a backend, edit a collector exporter. Grafana (:3000, anonymous viewer) is provisioned
+`/otlp` endpoint. To change a backend, edit a collector exporter. Its `filter/metric-ownership` processor drops two
+agent metrics that would otherwise be duplicates or probe noise: the gateway's HTTP client timer, and HTTP server data
+points of `/actuator/**` routes (ADR-0010). Don't build dashboards on them. Every metric has one owner
+(`docs/instrumentation-strategy.md` §12.3). Grafana (:3000, anonymous viewer) is provisioned
 from `deploy/grafana/provisioning` (Loki `trace_id` derived field → Tempo; Tempo span → Loki logs). Alertmanager's
 receiver is intentionally empty. Logs are also ECS JSON on the console (Spring Boot's `StructuredLogEncoder`); the
 agent's Logback appender sends the same records over OTLP with `trace_id`/`span_id` and the MDC `requestId` attribute.

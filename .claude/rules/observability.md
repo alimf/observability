@@ -48,4 +48,13 @@ Telemetry is part of every feature, not an afterthought.
   Use `absent_over_time(target_info{job=...})` for liveness (pushed metrics have no `up`).
 - Backends are known only to `deploy/otel/collector.yaml`. Services export OTLP to the collector, never directly
   to Tempo, Loki or Prometheus.
+- One owner per metric (ADR-0010, ownership matrix in `docs/instrumentation-strategy.md` §12.3). Remove a duplicate
+  where its source can be switched off: Micrometer allow-list, then agent settings, and only as a last resort the
+  Collector's `filter/metric-ownership` (for agent metrics whose instrumentation also produces spans). A new filter
+  goes into §12.4 with its reason. Don't query the filtered metrics (the gateway's `http_client_request_duration_*`,
+  `/actuator/` routes).
+- Keep `deploy/otel/agent.properties`' pinned metric settings (cumulative temporality, explicit-bucket histograms,
+  seconds): Prometheus' OTLP receiver depends on them.
+- Before and after a change to instrumentation, filters or versions, compare active series per family under the same
+  traffic (method in strategy §12.1).
 - Loki: `trace_id`, `span_id` and `requestId` are structured metadata. Never promote them to labels (cardinality).

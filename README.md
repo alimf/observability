@@ -201,6 +201,7 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 
 - **Apps only use the OpenTelemetry API.** The Java agent (attached by `bootRun`) exports everything over OTLP.
 - **Only the Collector knows the backends** (`deploy/otel/collector.yaml`). To switch a backend, edit its exporters.
+- **One owner per metric** ([ADR-0010](docs/adr/0010-metric-ownership-enforced-per-layer.md)). The Collector drops the gateway's duplicate HTTP client timer and health-probe HTTP data points; the full ownership matrix and series inventory are in [`docs/instrumentation-strategy.md`](docs/instrumentation-strategy.md) §12.
 - **One request = one trace + one `X-Request-Id`** across gateway and services. Every log line in Loki has a `trace_id`.
 - **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`, `product-service`).
 
