@@ -31,7 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest
 class MicrometerMetersTest {
 
-    private static final String PREFIX = "management.metrics.enable.";
+    // The allow-list and its histogram buckets; libs/common's file also holds servlet-only settings (Tomcat).
+    private static final String PREFIX = "management.metrics.";
 
     private static Map<String, String> mainAllowList() throws IOException {
 
@@ -65,7 +66,9 @@ class MicrometerMetersTest {
         Properties common = PropertiesLoaderUtils.loadProperties(new FileSystemResource(
                 "../../libs/common/src/main/resources/org/alim/common/observability/micrometer-meters.properties"));
         Map<String, String> commonEntries = new TreeMap<>();
-        common.stringPropertyNames().forEach(name -> commonEntries.put(name, common.getProperty(name)));
+        common.stringPropertyNames().stream()
+                .filter(name -> name.startsWith(PREFIX))
+                .forEach(name -> commonEntries.put(name, common.getProperty(name)));
 
         assertThat(mainAllowList()).isEqualTo(commonEntries);
     }

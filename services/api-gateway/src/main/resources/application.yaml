@@ -55,10 +55,12 @@ management:
           include: readinessState
 
   # Which Micrometer meters exist, and so which ones the OpenTelemetry agent's Micrometer bridge exports
-  # (docs/instrumentation-strategy.md, ADR-0009): everything off except what the agent doesn't measure. HTTP server,
-  # HTTP client, spring.cloud.gateway.requests and JVM meters would duplicate the agent's. The same allow-list as
-  # libs/common's micrometer-meters.properties (the gateway doesn't use libs/common; MicrometerMeterAllowListTest
-  # keeps them equal). Entries that match no meter here (Hikari, Resilience4j) are harmless.
+  # (docs/instrumentation-strategy.md 10 and 11, ADR-0009): everything off except what the agent doesn't measure.
+  # HTTP server, HTTP client, spring.cloud.gateway.requests and JVM meters would duplicate the agent's. The same
+  # management.metrics.* entries as libs/common's micrometer-meters.properties, where each one is explained (the
+  # gateway doesn't use libs/common; MicrometerMetersTest keeps them equal). Entries that match no meter here (Hikari,
+  # Resilience4j, Tomcat, ...) are harmless. Reactor Netty's connection-pool meters stay off: the gateway's default pool
+  # is elastic, so requests never wait for a connection, and the agent measures backend latency.
   metrics:
     enable:
       all: false
@@ -66,7 +68,20 @@ management:
       "[hikaricp.connections.timeout]": true
       "[resilience4j.circuitbreaker.calls]": true
       "[resilience4j.circuitbreaker.not.permitted.calls]": true
+      "[resilience4j.circuitbreaker.failure.rate]": true
       "[resilience4j.retry.calls]": true
+      "[tasks.scheduled.execution]": true
+      "[spring.data.repository.invocations]": true
+      "[gen_ai.client.operation]": true
+      "[gen_ai.client.token.usage]": true
+      "[tomcat.threads]": true
+      "[tomcat.connections]": true
+    distribution:
+      slo:
+        "[resilience4j.circuitbreaker.calls]": 25ms,50ms,100ms,150ms,250ms,500ms,1s,2500ms,5s
+        "[spring.data.repository.invocations]": 2ms,5ms,10ms,25ms,50ms,100ms,250ms,500ms,1s
+        "[tasks.scheduled.execution]": 10ms,100ms,1s,10s,60s
+        "[gen_ai.client.operation]": 500ms,1s,2s,5s,10s,20s,30s,60s
 
 logging:
   structured:

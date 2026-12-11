@@ -208,7 +208,7 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 |----------------|--------------------------------------------------------------------------------------------------------------------------------|
 | Custom metrics | `orders.created`, `orders.creation.failures`, `orders.payment.success`, `orders.creation.duration`, `resilience4j.circuitbreaker.state`, `users.registered`, `users.logins{outcome}` |
 | HTTP metrics   | OTel semantic conventions, e.g. `http_server_request_duration_seconds_*`                                                       |
-| Micrometer (via the agent's bridge, allow-listed, [ADR-0009](docs/adr/0009-micrometer-meters-through-the-otel-agent-bridge.md)) | `logback_events_total{level}`, `hikaricp_connections_timeout_total`, `resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total`, `resilience4j_retry_calls_total` |
+| Micrometer (via the agent's bridge, allow-listed, [ADR-0009](docs/adr/0009-micrometer-meters-through-the-otel-agent-bridge.md)) | `logback_events_total{level}`, `hikaricp_connections_timeout_total`, `resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total`, `resilience4j_circuitbreaker_failure_rate`, `resilience4j_retry_calls_total`, `spring_data_repository_invocations_seconds_*`, `tasks_scheduled_execution_seconds_*`, `gen_ai_client_operation_seconds_*`, `gen_ai_client_token_usage_total`, `tomcat_threads_*`, `tomcat_connections_*` |
 | Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`      |
 
 > [!TIP]
