@@ -203,7 +203,8 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 - **Only the Collector knows the backends** (`deploy/otel/collector.yaml`). To switch a backend, edit its exporters.
 - **One owner per metric** ([ADR-0010](docs/adr/0010-metric-ownership-enforced-per-layer.md)). The Collector drops the gateway's duplicate HTTP client timer and health-probe HTTP data points; the full ownership matrix and series inventory are in [`docs/instrumentation-strategy.md`](docs/instrumentation-strategy.md) §12.
 - **One request = one trace + one `X-Request-Id`** across gateway and services. Every log line in Loki has a `trace_id`.
-- **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`, `product-service`).
+- **Metrics are pushed, not scraped.** Prometheus `job` = service name (`api-gateway`, `user-service`, `order-service`, `product-service`). Prometheus scrapes only the Collector's own pipeline metrics (`otel-collector:8888`, job `otel-collector`) and the host's node_exporter.
+- **Same telemetry on the host and in containers.** Only the OTLP address differs (`localhost:4318` vs `otel-collector:4318`). Logs go to stdout (ECS JSON with `trace_id`, rotated by Docker) and to Loki over OTLP, never both into Loki. Run each service in **one** mode at a time: a `bootRun` on a port a container already publishes still starts and splits the traffic. Details: [`docs/dockerization.md`](docs/dockerization.md) §4.7.
 
 | Type           | Names                                                                                                                          |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------|
@@ -211,8 +212,8 @@ services ──(OTel Java agent, OTLP)──► OTel Collector ──┬──�
 | HTTP metrics   | OTel semantic conventions, e.g. `http_server_request_duration_seconds_*`                                                       |
 | Micrometer (via the agent's bridge, allow-listed, [ADR-0009](docs/adr/0009-micrometer-meters-through-the-otel-agent-bridge.md)) | `logback_events_total{level}`, `hikaricp_connections_timeout_total`, `resilience4j_circuitbreaker_calls_seconds_*`, `resilience4j_circuitbreaker_not_permitted_calls_total`, `resilience4j_circuitbreaker_failure_rate`, `resilience4j_retry_calls_total`, `spring_data_repository_invocations_seconds_*`, `tasks_scheduled_execution_seconds_*`, `gen_ai_client_operation_seconds_*`, `gen_ai_client_token_usage_total`, `tomcat_threads_*`, `tomcat_connections_*` |
 | Recording rules | `deploy/prometheus/recording-rules.yml`: pool utilization, pending and wait p95, timeouts, request-thread utilization, Resilience4j and repository rates and p95, log events (`job:…`, `name:…`) |
-| Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`; framework level: `DatabaseConnectionTimeouts`, `DatabaseConnectionPoolSaturated`, `RequestThreadPoolSaturated`, `ErrorsLogged` |
-| Dashboards     | *Orders - Observability* (business metrics) and *Runtime - Framework metrics* (connection pool, request threads, scheduled tasks, payment resilience, repositories, logs, assistant), folder *Observability* |
+| Alerts         | `ServiceDown`, `HighLoginFailureRate`, `HighOrderFailureRate`, `HighOrderCreationLatencyP99`, `PaymentCircuitBreakerOpen`; framework level: `DatabaseConnectionTimeouts`, `DatabaseConnectionPoolSaturated`, `RequestThreadPoolSaturated`, `ErrorsLogged`; pipeline: `TelemetryDataLost` |
+| Dashboards     | *Orders - Observability* (business metrics) and *Runtime - Framework metrics* (connection pool, request threads, scheduled tasks, payment resilience, repositories, logs, assistant, telemetry pipeline), folder *Observability* |
 
 Framework metrics, rules and alerts were validated end to end with controlled workloads: forced payment failures,
 an exhausted connection pool, the Collector stopped for 4 minutes, and host and container runs. Results and
@@ -355,7 +356,7 @@ The Prometheus rules have promtool unit tests (`deploy/prometheus/tests/`). They
 docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
   check rules /p/alerts.yml /p/recording-rules.yml
 docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/prometheus:v2.54.1 \
-  test rules /p/tests/runtime-rules.test.yml
+  test rules /p/tests/runtime-rules.test.yml /p/tests/telemetry-rules.test.yml
 ```
 
 In Gradle, `MicrometerMetersTest` (each service) checks which meters exist, their buckets and that no tag carries an

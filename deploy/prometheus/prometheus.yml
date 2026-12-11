@@ -11,10 +11,17 @@ rule_files:
   - /etc/prometheus/alerts.yml
   - /etc/prometheus/recording-rules.yml
 
-# Application metrics are NOT scraped: services push OTLP to the OpenTelemetry Collector, which forwards
-# to Prometheus' OTLP receiver (job = service.name, instance = service.instance.id). Only infrastructure
-# that has no OTel instrumentation is scraped here.
+# Application metrics are NOT scraped, on the host or in containers: services push OTLP to the OpenTelemetry
+# Collector, which forwards to Prometheus' OTLP receiver (job = service.name, instance = service.instance.id). The
+# services have no Prometheus endpoint, and scraping them as well would count every metric twice (ADR-0010). Only
+# infrastructure is scraped here, by Compose service name (Docker DNS on the monitoring network), plus the host's
+# node_exporter. Design: docs/dockerization.md 4.7.
 scrape_configs:
+  # The Collector's own pipeline metrics: every container's and host-run service's telemetry passes through it.
+  - job_name: 'otel-collector'
+    static_configs:
+      - targets: [ 'otel-collector:8888' ]
+
   - job_name: 'macbook'
     static_configs:
       - targets: [ 'host.docker.internal:9100' ]

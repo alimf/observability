@@ -5,7 +5,8 @@
 **Progress:** steps 0–5 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
 `.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
 (section 4.2); `compose.app.yml` for running the services in Compose (section 4.3); separate networks and
-loopback-only ports (section 4.5); probe groups, health checks and startup order (section 4.6). Sections 1–3 describe the state *before* them; where that changed, the text says
+loopback-only ports (section 4.5); probe groups, health checks and startup order (section 4.6); telemetry in
+containers (section 4.7). Sections 1–3 describe the state *before* them; where that changed, the text says
 so.
 Once they are accepted, the ones that constrain future work (image build, compose profiles) should become ADRs
 (see `docs/adr/README.md`).
@@ -647,6 +648,62 @@ Kubernetes-specific configuration. Boot also enables them automatically when it 
 
 ---
 
+### 4.7 Telemetry in containers
+
+Implemented after 4.6 and validated on 2026-12-11. The design from 2.6 holds, so containers needed almost no change:
+the same image and agent configuration report the same telemetry, and only addresses differ.
+
+| Signal | Host run (`bootRun`) | Container (`compose.app.yml`) | Duplicate prevented by |
+|---|---|---|---|
+| Metrics | agent → `http://localhost:4318` (published Collector port) | agent → `http://otel-collector:4318` (Docker DNS, `telemetry` network) | Pushed only. The services have no Prometheus endpoint (ADR-0009) and are never scraped. The Collector's `filter/metric-ownership` removes the two duplicated agent families (ADR-0010) |
+| Traces | same endpoint | same endpoint | One agent per JVM, no Micrometer Tracing. One server span per service per request (checked with TraceQL) |
+| Logs | ECS JSON on stdout, plus the agent's Logback appender → OTLP → Loki | same; Docker keeps the stdout copy (`docker compose logs`), rotated at 3 × 10 MB per container | Nothing ships Docker's copy (D13). One request's log line appeared once on stdout and once in Loki, with the same `trace_id` |
+| Identity | `OTEL_SERVICE_NAME` from `bootRun` = Gradle project name | `OTEL_SERVICE_NAME=${SERVICE}` from the image | Same `job`. Every process has its own `service.instance.id` (= `instance`); containers also report `container.id` |
+
+**Prometheus scrape targets.** Prometheus scrapes infrastructure only, by Compose service name on the `monitoring`
+network:
+- `otel-collector:8888`: the Collector's own pipeline metrics (`otelcol_*`, no `_total` suffix): items accepted,
+  refused, sent and failed per signal, exporter queue usage. Every container's and host run's telemetry passes
+  through the Collector, so this is where a broken pipeline shows. `collector.yaml` serves them on `0.0.0.0:8888`
+  (`service.telemetry.metrics.readers`); the port isn't published.
+- `macbook`: node_exporter on the host (unrelated to the services, unchanged).
+
+The scrape also creates `target_info{job="otel-collector"}`. `ServiceDown` names its four jobs, so it isn't affected.
+
+**What uses them:**
+- The alert `TelemetryDataLost` (group `telemetry`, promtool test in `deploy/prometheus/tests/telemetry-rules.test.yml`)
+  fires when an exporter gives up on items after its retries, or the memory limiter refuses them. It has one
+  expression per signal: `increase()` drops the metric name, and one exporter's counters would collide.
+- The runtime dashboard's row "Telemetry pipeline": received per signal, sent per backend, lost and queue usage.
+
+**Validation (all four services in containers, built from scratch):**
+
+| Check | Result |
+|---|---|
+| Scrape vs push | `up` exists only for `otel-collector` and `macbook`. The four services appear only through OTLP, one `instance` each |
+| Series | 1,230 raw application series under the 389-request traffic of `docs/instrumentation-strategy.md` 12.5, the same count as there: no duplicates. The Collector adds 75 series |
+| Collector accounting | Spans 3,469 received, 3,455 sent (one batch in flight). Logs 521 received, 521 sent. 0 failed, 0 refused. 171 data points filtered by `filter/metric-ownership` |
+| Logs and correlation | stdout ECS lines carry `trace_id`, `span_id` and `requestId`. Loki held the same line once, with the same `trace_id`. Tempo's trace had one server span per service, and the same `service.instance.id`, `deployment.environment.name=local` and `container.id` as the logs |
+| Dashboards | Every orders and runtime query returns data, except the ones driven by events that didn't occur in this traffic: timeouts, breaker rejections, order failures, assistant calls. Those were validated in strategy 13.2 |
+| Loki stopped for 5 minutes under continuous traffic | 1,917 of 1,920 orders succeeded (3 simulated payment declines). Tempo and Prometheus exports were unaffected. `TelemetryDataLost` fired for `otlphttp/loki` / `log_records` once the Collector's retries ran out (4 records lost, 47 batches queued). After Loki was back, the queue drained, and 1,884 order-service log lines from the outage window arrived late |
+| Host and container | Host runs report the same way (strategy 13.2, workload E). For the case where both run at once, see below |
+
+**Run a service in one mode at a time.** Containers publish their ports on `127.0.0.1`. A host `bootRun` binds the
+wildcard address, so it **starts anyway** on the same port, and macOS then routes `localhost:<port>` to the host
+process while the gateway container keeps routing to the container. Measured with order-service: two instances
+under one `job`, traffic split between them, and the job's pool capacity summed to 20 instead of 10. No event is
+counted twice, but the job's dashboards mix two processes. Stop the container first
+(`docker compose -f docker-compose.yml -f compose.app.yml stop order-service`), or start the host run on another port
+(`ORDER_SERVICE_HTTP_PORT=18082`) when both are meant to run, as in strategy 13.2. Binding host runs to `127.0.0.1`
+would make the overlap fail at startup: Docker's listener blocks a loopback bind but not a wildcard one. That isn't
+done yet, because it also changes who can reach a host run.
+
+Not changed: `OTEL_EXPORTER_OTLP_ENDPOINT` (already `otel-collector:4318` in containers, the agent's default
+`localhost:4318` on the host); Collector receivers (`0.0.0.0`, reachable on the `telemetry` network); resource
+attributes. `APP_ENVIRONMENT` sets only the ECS `service.environment` field. The OTLP `deployment.environment.name`
+comes from the Collector's `resource/defaults` (`local`, inserted unless the service sets it through
+`OTEL_RESOURCE_ATTRIBUTES`), so set both when running anything but `local`.
+
 ## 5. Implementation decisions
 
 Proposed; confirm before implementation. "Alternatives" lists what was considered and why it wasn't chosen.
@@ -680,7 +737,8 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
    fall back to Compose's `<SERVICE>_DB_PASSWORD`; the default gateway/JWKS URLs follow the ports; Grafana admin
    credentials are variables; `.env.example`; ignore rules for `.env` and key files. `ApplicationConfigurationTest`
    in every service checks the host defaults and the overrides. No Spring profile (D7).
-1. **Done: `.dockerignore`**, as an allow-list of the build inputs (measurements in 4.2). The C13 comment drift is still open.
+1. **Done: `.dockerignore`**, as an allow-list of the build inputs (measurements in 4.2). The C13 comment drift was fixed
+   with 4.7.
 2. **Done: Gradle task `dockerArtifacts`** per service (planned as `copyOtelAgent`): puts `app.jar`, the agent and
    `agent.properties` in `build/docker/`. `bootRun` keeps resolving the agent as before.
 3. **Done: `Dockerfile`** as in 4.2. Verified: all four services build; user-service runs against Compose Postgres

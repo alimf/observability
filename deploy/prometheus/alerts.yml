@@ -111,3 +111,30 @@ groups:
         annotations:
           summary: "{{ $labels.job }} logged errors"
           description: "{{ $value }} ERROR log events in the last 5 minutes. Find them in Loki: {service_name=\"{{ $labels.job }}\"} | severity_text=\"ERROR\"."
+
+  # The telemetry pipeline itself (Prometheus scrapes the Collector's own metrics, job "otel-collector").
+  - name: telemetry
+    rules:
+
+      # Items an exporter gave up on (after its retries) or a receiver refused (memory_limiter) are lost for good.
+      # ServiceDown covers a Collector that is down; this covers one that runs but can't deliver.
+      # One branch per signal: increase() drops the metric name, so the three counters of one exporter can't share a
+      # selector (identical label sets).
+      - alert: TelemetryDataLost
+        expr: |
+          label_replace(sum by (exporter) (increase(otelcol_exporter_send_failed_spans{job="otel-collector"}[5m])) > 0, "signal", "spans", "", "")
+          or
+          label_replace(sum by (exporter) (increase(otelcol_exporter_send_failed_metric_points{job="otel-collector"}[5m])) > 0, "signal", "metric_points", "", "")
+          or
+          label_replace(sum by (exporter) (increase(otelcol_exporter_send_failed_log_records{job="otel-collector"}[5m])) > 0, "signal", "log_records", "", "")
+          or
+          label_replace(sum by (receiver) (increase(otelcol_receiver_refused_spans{job="otel-collector"}[5m])) > 0, "signal", "spans", "", "")
+          or
+          label_replace(sum by (receiver) (increase(otelcol_receiver_refused_metric_points{job="otel-collector"}[5m])) > 0, "signal", "metric_points", "", "")
+          or
+          label_replace(sum by (receiver) (increase(otelcol_receiver_refused_log_records{job="otel-collector"}[5m])) > 0, "signal", "log_records", "", "")
+        labels:
+          severity: warning
+        annotations:
+          summary: "Telemetry lost in the OTel Collector ({{ $labels.exporter }}{{ $labels.receiver }}, {{ $labels.signal }})"
+          description: "{{ $value }} {{ $labels.signal }} were dropped in the last 5 minutes. An exporter that fails means its backend (Tempo, Prometheus, Loki) is down or rejecting data; a refusing receiver means the Collector hit its memory limit. Check `docker compose logs otel-collector`."

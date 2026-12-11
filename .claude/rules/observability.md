@@ -56,6 +56,9 @@ Telemetry is part of every feature, not an afterthought.
   Use `absent_over_time(target_info{job=...})` for liveness (pushed metrics have no `up`).
 - Backends are known only to `deploy/otel/collector.yaml`. Services export OTLP to the collector, never directly
   to Tempo, Loki or Prometheus.
+- Never add a Prometheus scrape job, a Prometheus endpoint or a Docker log shipper for the services: they push
+  metrics and logs over OTLP, and a second path counts everything twice. Prometheus scrapes infrastructure only, by
+  Compose service name (`otel-collector:8888`; `docs/dockerization.md` 4.7).
 - One owner per metric (ADR-0010, ownership matrix in `docs/instrumentation-strategy.md` §12.3). Remove a duplicate
   where its source can be switched off: Micrometer allow-list, then agent settings, and only as a last resort the
   Collector's `filter/metric-ownership` (for agent metrics whose instrumentation also produces spans). A new filter

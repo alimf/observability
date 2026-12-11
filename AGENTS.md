@@ -162,7 +162,9 @@ changing the module. Summary:
   `VAR:` entries, so an unset variable keeps the application default. A new environment variable that containers
   need goes into `compose.app.yml` too. Images are `${<SERVICE>_IMAGE:-observability/<service>:local}`, built locally
   or supplied as a digest reference (`up --no-build`). `OTEL_SERVICE_NAME` comes from the image (`SERVICE`), so the
-  Prometheus `job` stays the Gradle project name.
+  Prometheus `job` stays the Gradle project name. Run a service either on the host or in a container: a `bootRun` on
+  a port the container publishes still starts (wildcard bind) and splits traffic and telemetry between two
+  instances (`docs/dockerization.md` 4.7).
 - **Compose networking**: containers reach each other only by service name, on four networks (`apps`, `data`,
   `telemetry`, `monitoring`; `docs/dockerization.md` 4.5). Put a new service only on the networks it talks over, and
   a service that needs a new peer on that peer's network. Never add `container_name`, fixed IPs or host networking.
@@ -220,7 +222,8 @@ configuration in the root `build.gradle` and attached by each service's `bootRun
 tests and plain `java -jar` runs have no agent, so the API is a no-op there.
 
 The OTel Collector (`deploy/otel/collector.yaml`) is the only thing that knows the backends: traces → Tempo (OTLP),
-metrics → Prometheus' OTLP receiver (`--web.enable-otlp-receiver`, no scrape jobs for the services), logs → Loki's
+metrics → Prometheus' OTLP receiver (`--enable-feature=otlp-write-receiver` on 2.x, no scrape jobs for the services;
+Prometheus scrapes only the Collector's own metrics, `otel-collector:8888`), logs → Loki's
 `/otlp` endpoint. To change a backend, edit a collector exporter. Its `filter/metric-ownership` processor drops two
 agent metrics that would otherwise be duplicates or probe noise: the gateway's HTTP client timer, and HTTP server data
 points of `/actuator/**` routes (ADR-0010). Don't build dashboards on them. Every metric has one owner
