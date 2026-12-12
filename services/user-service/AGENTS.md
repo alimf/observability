@@ -27,15 +27,18 @@ Identity provider for the system: registration, login, token issuing, and the pu
 - RS256. `JwtConfig` loads `app.jwt.private-key/public-key` PEMs or generates an **ephemeral** pair (dev only:
   tokens become invalid on restart and across instances). It also defines the `JwtDecoder` for its own `/me`.
 - `sub` is the user UUID; `iss`/`aud` come from `JWT_ISSUER`/`JWT_AUDIENCE`, which must match every resource
-  server's config. Changing claims, issuer, audience or the key id breaks order-service, so update both in one change.
+  server's config. Changing claims, issuer, audience or the key id breaks every resource server
+  (order-service, product-service), so update them in the same change.
 - Key rotation means publishing the new key in JWKS before signing with it. Never remove a key that still-valid
   tokens were signed with.
 
 ## Metrics (`observability.UserMetrics`)
 
-`users.registered` and `users.logins{outcome}`. The `outcome` values are a fixed, low-cardinality set. Alerts and
-dashboards may reference them, so grep `deploy/` before changing them.
+- `users.registered` and `users.logins{outcome}` (`outcome`: `success` or `failure`).
+- The `HighLoginFailureRate` alert uses `users_logins_total`, so grep `deploy/` before changing them.
 
 ## Tests
 
-`AuthFlowTest` covers register → login → `/me` end to end with a real signed token. Extend it for any auth change.
+- `AuthFlowTest`: register → login → `/me` end to end with a real signed token. Extend it for any auth change.
+- `ApplicationConfigurationTest`: host defaults and environment overrides in the main `application.yaml`.
+- `HealthProbesTest`: the probe groups; a database outage makes readiness fail while liveness stays up.
