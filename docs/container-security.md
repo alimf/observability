@@ -115,7 +115,7 @@ A bind mount instead of the `postgres-data` volume would also need `CHOWN` and `
 
 - TLS and authentication between containers (ADR-0008). Prometheus, Loki, Tempo and Alertmanager have no login.
 - A separate management port; Actuator shares the application port.
-- Image vulnerability scanning and signing, and digest pins for the third-party images (tags only today).
+- Image signing, and digest pins for the third-party images (tags only today).
 - User-namespace remapping or rootless Docker: a host setting.
 
 ## 7. Verification

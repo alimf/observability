@@ -323,6 +323,15 @@ docker run --rm -p 127.0.0.1:8081:8081 --read-only --tmpfs /tmp --cap-drop ALL \
   observability/user-service:local
 ```
 
+Check the `Dockerfile` (Hadolint) and the built images (Trivy); the first run downloads about 3.6 GB of databases:
+
+```bash
+python3 scripts/validate_images.py all
+```
+
+It fails on High or Critical vulnerabilities and on secrets. Results, exceptions and updates:
+[`docs/image-validation.md`](docs/image-validation.md).
+
 Shutdown, restart policies and behaviour during outages:
 [`docs/container-lifecycle.md`](docs/container-lifecycle.md).
 

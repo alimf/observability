@@ -17,7 +17,8 @@
 # and otel/agent.properties. Tests don't run here; they run in `./gradlew build` (Testcontainers needs Docker).
 #
 # Base images are Docker Official Images (Eclipse Temurin), pinned to a version tag and its multi-platform index
-# digest. To update one: `docker buildx imagetools inspect eclipse-temurin:<tag>` and replace both.
+# digest. To update one: `docker buildx imagetools inspect eclipse-temurin:<tag>` and replace both. Then set OS_SNAPSHOT
+# below to the current date and run `python3 scripts/validate_images.py all` (docs/image-validation.md).
 
 # "source" or "prebuilt": which stage supplies the artifacts.
 ARG ARTIFACTS=source
@@ -44,7 +45,7 @@ ARG SERVICE
 RUN --mount=type=cache,id=gradle-home,target=/gradle-home \
     test -n "${SERVICE}" || { echo 'Set --build-arg SERVICE=<service>, e.g. user-service' >&2; exit 1; }; \
     ./gradlew --no-daemon --console=plain ":services:${SERVICE}:dockerArtifacts" \
- && cp -r "services/${SERVICE}/build/docker" /artifacts
+ && cp -R "services/${SERVICE}/build/docker" /artifacts
 
 FROM scratch AS source
 COPY --from=source-build /artifacts/ /
@@ -69,9 +70,19 @@ RUN --mount=type=bind,from=artifacts,target=/artifacts \
     test -f /artifacts/app.jar || { echo 'No app.jar in the artifacts (prebuilt: pass --build-context prebuilt=services/<service>/build/docker)' >&2; exit 1; }; \
     java -Djarmode=tools -jar /artifacts/app.jar extract --layers --destination /layers \
  && mkdir -p dependencies spring-boot-loader snapshot-dependencies application \
- && cp -r /artifacts/otel /otel
+ && cp -R /artifacts/otel /otel
 
 FROM ${RUNTIME_IMAGE} AS runtime
+# Ubuntu security updates released after the base image was built. From a dated archive snapshot, so a rebuild installs the
+# same versions. The base also brings two things no service uses: pebble, a service manager with its own Go library
+# findings, and setuid programs, which only serve to gain privileges. Before ARG SERVICE, so that all services share this
+# one layer.
+ARG OS_SNAPSHOT=20261212T120000Z
+RUN apt-get update --snapshot "${OS_SNAPSHOT}" \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade --yes --no-install-recommends --snapshot "${OS_SNAPSHOT}" \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/*.bin /var/log/apt /var/log/dpkg.log /usr/bin/pebble \
+ && find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+
 ARG SERVICE
 ARG RUNTIME_IMAGE
 ARG VERSION=dev
