@@ -85,6 +85,8 @@ files, never the `CLAUDE.md` stubs that import them.
   JVM flags or pool sizes.
 - `docs/container-security.md`: container restrictions, Actuator exposure, secret injection and the justified exceptions.
   Read it before changing users, capabilities, mounts or secrets.
+- `docs/image-validation.md`: Hadolint and Trivy checks, tool pins, open findings and how to update the images. Read it
+  before changing the `Dockerfile`, base images or scanner versions.
 - `docs/container-lifecycle.md`: graceful shutdown, restart policies, observed behaviour when PostgreSQL or telemetry is
   down, and known resilience limitations. Read it before changing timeouts, pools or restart policies.
 - `docs/instrumentation-strategy.md` (*Accepted*, ADR-0009 and ADR-0010): OpenTelemetry stays primary; Micrometer meters
@@ -176,7 +178,11 @@ Summary:
 - Fed by the Gradle task `dockerArtifacts` (`build/docker/`: `app.jar`, the agent, `agent.properties`), from source or
   as a prebuilt context.
 - `.dockerignore` is an allow-list: add every new build input (e.g. a root `gradle.properties`) to it.
-- Base images are pinned by tag and digest; bump both together.
+- Base images are pinned by tag and digest; bump both together, and `OS_SNAPSHOT` (the date of the Ubuntu updates) with
+  them.
+- After changing the `Dockerfile`, a base image or dependencies, run `python3 scripts/validate_images.py all`
+  (`docs/image-validation.md`). Fix High and Critical findings; accept one in `.trivyignore.yaml` only with a reason and
+  an expiry date.
 
 **Services in Compose** (`compose.app.yml`)
 

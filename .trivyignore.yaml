@@ -1,0 +1,9 @@
+# Accepted High and Critical findings of scripts/validate_images.py, which fails on every other one. Rules:
+# docs/image-validation.md section 5. Each entry needs the reason it can't hurt here and an expiry date, after which it
+# fails again. Example:
+#
+#   - id: CVE-2026-0001
+#     purls: [ "pkg:deb/ubuntu/libexample1" ]
+#     statement: "No fix yet. Only reachable through X, which the image doesn't use."
+#     expired_at: 2027-01-31
+vulnerabilities: []
