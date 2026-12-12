@@ -263,6 +263,9 @@ set -a; source .env; set +a
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
 | `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
+| `<SERVICE>_CPU_LIMIT` / `<SERVICE>_MEMORY_LIMIT` | containers | user `2.0` / `640m`, order `1.0` / `768m`, product `1.0` / `640m`, `API_GATEWAY_*` `1.0` / `448m` |
+| `<SERVICE>_JVM_OPTIONS`                        | containers  | `-XX:+UseSerialGC`; applied after the image's JVM flags |
+| `<SERVICE>_DB_POOL_SIZE`                       | containers: user, order, product | `10`, order `20` |
 | `APP_ENVIRONMENT`                              | all         | `local` (ECS log field `service.environment`)        |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
@@ -312,16 +315,19 @@ docker build --build-arg SERVICE=user-service --build-arg ARTIFACTS=prebuilt \
   --build-context prebuilt=services/user-service/build/docker -t observability/user-service:local .
 
 # Run it against the Compose infrastructure
-docker run --rm -p 8081:8081 --read-only --tmpfs /tmp \
+docker run --rm -p 8081:8081 --read-only --tmpfs /tmp --cpus 2 --memory 640m --memory-swap 640m \
   -e DB_HOST=host.docker.internal \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318 \
   observability/user-service:local
 ```
 
 The image runs as a non-root user with the OpenTelemetry agent attached (`OTEL_SERVICE_NAME` = the service name).
-Configure it with the variables above. Set JVM options with `JAVA_TOOL_OPTIONS`; that replaces the default
-`-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`. To change the base images, see the comment at the top of the
-`Dockerfile`.
+Configure it with the variables above. Add JVM options with `JDK_JAVA_OPTIONS`; `JAVA_TOOL_OPTIONS` would replace the
+image's default `-XX:MaxRAMPercentage=35 -XX:+ExitOnOutOfMemoryError`. To change the base images, see the comment at the
+top of the `Dockerfile`.
+
+The heap is a share of the container's memory limit, so always set one. How the limits, heap share and pool sizes were
+measured, and how to change them: [`docs/resource-sizing.md`](docs/resource-sizing.md).
 
 ---
 
