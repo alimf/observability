@@ -14,6 +14,10 @@ spring:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/order_db?currentSchema=order_schema
     username: ${DB_USERNAME:order_service}
     password: ${DB_PASSWORD:${ORDER_DB_PASSWORD:order_service}}
+    hikari:
+      # How long a request waits for a connection (Hikari's default is 30s). Less than the gateway's 10s response
+      # timeout, so a database outage is an answer from this service, not threads waiting for callers that are gone.
+      connection-timeout: 5000
 
   security:
     oauth2:
@@ -42,7 +46,9 @@ spring:
         default_schema: order_schema
 
   lifecycle:
-    timeout-per-shutdown-phase: 30s
+    # On SIGTERM: no new requests, and running ones get this long to finish (docs/container-lifecycle.md). More than the
+    # gateway's 10s response timeout, and clearly less than Compose's stop_grace_period (40s).
+    timeout-per-shutdown-phase: 20s
 
   ai:
     anthropic:

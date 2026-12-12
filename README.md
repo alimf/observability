@@ -323,6 +323,9 @@ docker run --rm -p 127.0.0.1:8081:8081 --read-only --tmpfs /tmp --cap-drop ALL \
   observability/user-service:local
 ```
 
+Shutdown, restart policies and behaviour during outages:
+[`docs/container-lifecycle.md`](docs/container-lifecycle.md).
+
 Restrictions, how to inject secrets, and the exceptions: [`docs/container-security.md`](docs/container-security.md).
 
 The image runs as a non-root user with the OpenTelemetry agent attached (`OTEL_SERVICE_NAME` = the service name).

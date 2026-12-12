@@ -14,6 +14,10 @@ spring:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/user_db?currentSchema=user_schema
     username: ${DB_USERNAME:user_service}
     password: ${DB_PASSWORD:${USER_DB_PASSWORD:user_service}}
+    hikari:
+      # How long a request waits for a connection (Hikari's default is 30s). Less than the gateway's 10s response
+      # timeout, so a database outage is an answer from this service, not threads waiting for callers that are gone.
+      connection-timeout: 5000
 
   flyway:
     enabled: true
@@ -32,7 +36,9 @@ spring:
         default_schema: user_schema
 
   lifecycle:
-    timeout-per-shutdown-phase: 30s
+    # On SIGTERM: no new requests, and running ones get this long to finish (docs/container-lifecycle.md). More than the
+    # gateway's 10s response timeout, and clearly less than Compose's stop_grace_period (40s).
+    timeout-per-shutdown-phase: 20s
 
 app:
   security:

@@ -1,8 +1,10 @@
 package org.alim.gateway;
 
 import java.io.IOException;
+import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.FileSystemResource;
@@ -76,5 +78,16 @@ class ApplicationConfigurationTest {
     void portComesFromTheGatewayVariable() throws IOException {
 
         assertThat(environment("API_GATEWAY_HTTP_PORT", "9080").getProperty("server.port")).isEqualTo("9080");
+    }
+
+    @Test
+    void shutdownDeadlineCoversTheLongestProxiedRequest() throws IOException {
+
+        Duration responseTimeout = DurationStyle.detectAndParse(environment()
+                .getRequiredProperty("spring.cloud.gateway.server.webflux.httpclient.response-timeout"));
+
+        assertThat(DurationStyle.detectAndParse(
+                environment().getRequiredProperty("spring.lifecycle.timeout-per-shutdown-phase")))
+                .isBetween(responseTimeout.plusSeconds(1), Duration.ofSeconds(25));
     }
 }
