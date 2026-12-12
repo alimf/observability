@@ -28,9 +28,15 @@
 
 x-app: &app
   init: true                      # tini as PID 1: forwards SIGTERM to the JVM and reaps child processes
+  # Hardening (docs/container-security.md). The image already runs as this user; repeated so a supplied image can't
+  # change it. The services need no capability, so all are dropped, also from the bounding set.
+  user: "10001:10001"
+  cap_drop: [ ALL ]
+  security_opt: [ "no-new-privileges:true" ]
+  pids_limit: 512                 # threads count; about 145 seen under saturation, Tomcat allows 200 request threads
   read_only: true                 # the services write only to /tmp (docs/dockerization.md, 2.4)
   tmpfs:
-    - /tmp:exec                   # exec: Netty extracts and loads its native transport library from /tmp
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
   stop_grace_period: 40s          # more than Spring's 30s graceful-shutdown phase
   restart: on-failure             # e.g. after -XX:+ExitOnOutOfMemoryError
   # Logs go to stdout as ECS JSON (`docker compose logs`) and, through the agent, to Loki over OTLP. Nothing ships
@@ -166,6 +172,9 @@ services:
   # The entry point. No database network: the gateway only routes.
   api-gateway:
     <<: *app
+    # exec, unlike the other services: on amd64 Netty unpacks and loads its native epoll library from /tmp.
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=64m,mode=1777
     image: ${API_GATEWAY_IMAGE:-observability/api-gateway:local}
     build:
       context: .

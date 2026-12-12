@@ -83,6 +83,8 @@ files, never the `CLAUDE.md` stubs that import them.
   container configuration.
 - `docs/resource-sizing.md`: measured CPU, memory, heap and pool sizing of the containers. Read it before changing limits,
   JVM flags or pool sizes.
+- `docs/container-security.md`: container restrictions, Actuator exposure, secret injection and the justified exceptions.
+  Read it before changing users, capabilities, mounts or secrets.
 - `docs/instrumentation-strategy.md` (*Accepted*, ADR-0009 and ADR-0010): OpenTelemetry stays primary; Micrometer meters
   are exported only through the agent's bridge, allow-listed. Final ownership matrix in §12.3, rules, alerts and
   validation in §13. Read it before adding a meter, exporting another Micrometer meter or touching metric
@@ -197,6 +199,16 @@ Summary:
 - Re-measure with `scripts/measure_resources.py` after changing limits, JVM flags, pools, the agent or the JDK, and
   update the document. Don't present its numbers as production capacity.
 - Connection pools of all services and instances must fit PostgreSQL's 100 connections.
+
+**Container hardening** (`docs/container-security.md`)
+
+- Services run as UID 10001 with a read-only root filesystem, no capabilities, `no-new-privileges` and a tmpfs `/tmp`.
+  Never add `privileged`, host namespaces or the Docker socket.
+- Check what a container writes and needs before restricting or loosening it, and record every exception there.
+- Infrastructure images get only the restrictions each one was checked with. Recheck on image updates, also on a fresh
+  volume.
+- Secrets enter at run time only: never `ARG`, `ENV` or `COPY`.
+- Actuator: only `health` and `info` exist (`management.endpoints.access.default: none`; `ActuatorExposureTest`).
 
 **Compose networking** (`docs/dockerization.md` 4.5)
 

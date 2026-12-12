@@ -56,12 +56,20 @@ management:
         include:
           - health
           - info
+    # Every other endpoint (env, configprops, loggers, heapdump, ...) is switched off, not just unexposed, so a stray
+    # MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=* can't publish it (docs/container-security.md).
+    access:
+      default: none
 
   endpoint:
+    info:
+      access: read-only
     health:
+      access: read-only
       probes:
         enabled: true
       show-details: when-authorized
+      roles: ADMIN # without it, any registered user would see database and circuit breaker details
       # Probe groups (Kubernetes liveness/readiness/startup probes and the Compose healthcheck use them):
       # - liveness: the process only. Never an external system: a database or Collector outage must not get every
       #   instance restarted, since a restart doesn't fix it.

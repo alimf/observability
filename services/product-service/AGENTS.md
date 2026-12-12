@@ -67,7 +67,7 @@ ArchUnit test could automate that, but it's a new dependency and needs approval 
 ## Conventions carried over from the rest of the system
 
 - Security: the default JWT resource-server chain from `libs/common`.
-  - Every path is authenticated except `/actuator/**`, `GET /api/v1/products[/*]` and the OpenAPI docs.
+  - Every path is authenticated except Actuator health and info, `GET /api/v1/products[/*]` and the OpenAPI docs.
   - Add a public read to `app.security.public-paths` **together with** the endpoint that serves it.
   - Admin endpoints need `ROLE_ADMIN`.
   - Internal endpoints (`/internal/v1/...`, ADR-0008, *Proposed*) need the service-token mechanism, which doesn't
