@@ -266,7 +266,7 @@ set -a; source .env; set +a
 | `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
 | `<SERVICE>_CPU_LIMIT` / `<SERVICE>_MEMORY_LIMIT` | containers | user `2.0` / `640m`, order `1.0` / `768m`, product `1.0` / `640m`, `API_GATEWAY_*` `1.0` / `448m` |
 | `<SERVICE>_JVM_OPTIONS`                        | containers  | `-XX:+UseSerialGC`; applied after the image's JVM flags |
-| `<SERVICE>_DB_POOL_SIZE`                       | containers: user, order, product | `10`, order `20` |
+| `<SERVICE>_DB_POOL_SIZE`                       | containers: user, order, product | `10` |
 | `APP_ENVIRONMENT`                              | all         | `local` (ECS log field `service.environment`)        |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
 
@@ -322,6 +322,9 @@ docker run --rm -p 127.0.0.1:8081:8081 --read-only --tmpfs /tmp --cap-drop ALL \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318 \
   observability/user-service:local
 ```
+
+Shutdown, restart policies and behaviour during outages:
+[`docs/container-lifecycle.md`](docs/container-lifecycle.md).
 
 Restrictions, how to inject secrets, and the exceptions: [`docs/container-security.md`](docs/container-security.md).
 

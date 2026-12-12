@@ -86,7 +86,7 @@ flowchart LR
 | `product-service` | 8083 | Servlet, JPA, Flyway, springdoc OpenAPI | `product_db` / `product_schema` | user-service JWKS |
 
 All four expose `/actuator/health`, `/actuator/health/liveness`, `/actuator/health/readiness` (probes enabled) and
-`/actuator/info`, and have `spring.lifecycle.timeout-per-shutdown-phase: 30s`. Boot 4 shuts down gracefully by
+`/actuator/info`, and have `spring.lifecycle.timeout-per-shutdown-phase: 20s` (30s until `docs/container-lifecycle.md`). Boot 4 shuts down gracefully by
 default.
 
 ### 1.4 Infrastructure (`docker-compose.yml`)
@@ -198,8 +198,8 @@ the container, which is acceptable because everything in it is provisioned.
 - **Multiple replicas:** Flyway holds a PostgreSQL advisory lock while migrating, so concurrent starts are safe.
 - **order-service** also needs its Spring AI session tables. They come from its Flyway `V1.002`, not from Spring AI
   (`initialize-schema: never`), so there's nothing extra to do.
-- **Connections:** the three services with a database use up to 30 on the host (HikariCP default 10 each) and 40 in
-  containers (order-service 20), below PostgreSQL's default 100 (`docs/resource-sizing.md`).
+- **Connections:** the three services with a database use up to 30 (HikariCP default 10 each),
+  below PostgreSQL's default 100 (`docs/resource-sizing.md`).
 
 ### 2.6 Metrics, logging and tracing
 
@@ -422,9 +422,9 @@ Limits are configurable (`<SERVICE>_CPU_LIMIT`, `<SERVICE>_MEMORY_LIMIT`); ratio
 
 All four share an `x-app` anchor:
 - `init: true` and `stop_grace_period: 40s`;
-- `read_only: true` with `tmpfs: /tmp:exec` (Netty loads its native transport from `/tmp`);
-- `restart: on-failure`, which restarts after `ExitOnOutOfMemoryError` but doesn't bring the services back when Docker
-  restarts;
+- `read_only: true` with a tmpfs `/tmp` (`docs/container-security.md`);
+- `restart: on-failure`: restarts after crashes, `ExitOnOutOfMemoryError` and failed starts (`docs/container-lifecycle.md`,
+  also for what happens when Docker itself restarts);
 - a readiness healthcheck over bash `/dev/tcp`, every 10 s, with a 90 s start period and checks every 2 s while
   starting.
 

@@ -37,8 +37,12 @@ x-app: &app
   read_only: true                 # the services write only to /tmp (docs/dockerization.md, 2.4)
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
-  stop_grace_period: 40s          # more than Spring's 30s graceful-shutdown phase
-  restart: on-failure             # e.g. after -XX:+ExitOnOutOfMemoryError
+  # Lifecycle (docs/container-lifecycle.md). Stopping: up to 20s for running requests (Spring), 5s until Tomcat gives up
+  # on the rest, and up to about 19s (measured) for the agent's last export, which runs at the same time. SIGKILL after this:
+  stop_grace_period: 40s
+  # Crashes, -XX:+ExitOnOutOfMemoryError and failed starts (e.g. no database yet) are retried without a limit, with
+  # Docker's growing delay. `docker compose stop` is final. Unhealthy containers are not restarted.
+  restart: on-failure
   # Logs go to stdout as ECS JSON (`docker compose logs`) and, through the agent, to Loki over OTLP. Nothing ships
   # Docker's copy (D13), so it is only rotated here: at most 3 x 10 MB per container.
   logging:
@@ -116,7 +120,7 @@ services:
     environment:
       <<: *app-environment
       JDK_JAVA_OPTIONS: ${ORDER_SERVICE_JVM_OPTIONS:--XX:+UseSerialGC}
-      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_SERVICE_DB_POOL_SIZE:-20} # an order holds one during payment
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_SERVICE_DB_POOL_SIZE:-10}
       DB_HOST: postgres
       DB_PORT: "5432"
       ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}

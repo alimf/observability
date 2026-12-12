@@ -12,7 +12,7 @@ How the CPU and memory limits in `compose.app.yml` were chosen, and how to choos
 | Service | `cpus` | Memory limit (no swap) | Max heap (35%) | DB connections |
 |---|---|---|---|---|
 | user-service | 2.0 | 640 MiB | 224 MiB | 10 |
-| order-service | 1.0 | 768 MiB | 270 MiB | 20 |
+| order-service | 1.0 | 768 MiB | 270 MiB | 10 |
 | product-service | 1.0 | 640 MiB | 224 MiB | 10 |
 | api-gateway | 1.0 | 448 MiB | 158 MiB | – |
 
@@ -153,19 +153,20 @@ saturating load (measured with 1 CPU for user-service and 10 order connections).
 
 **Connection pools.** Normal load used at most 4 of 10 connections.
 
-- **order-service: 20.** An order holds its connection while it waits for the payment (the transaction caveat in
-  `services/order-service/AGENTS.md`), so the pool caps orders per second. Under saturation:
+- **order-service: 10.** It was 20 for a while, because an order held its connection while waiting for the payment. Since
+  it no longer does, more connections don't help. Under saturation, two alternating runs each:
 
-  | Pool | Orders/s | List orders p50 | order-service CPU |
+  | Pool | Requests/s | List orders p50 | order-service CPU |
   |---|---|---|---|
-  | 10 | 82 | 292 ms | 0.43 |
-  | 20 | 140 | 7 ms | 0.60 |
+  | 10 | 375, 380 | 281, 222 ms | 1.00 (its limit) |
+  | 20 | 343, 381 | 201, 198 ms | 1.00 (its limit) |
 
-  The better fix is to not hold a connection during the payment; that is a separate decision.
+  CPU is the limit in all four. In the slowest run the simulated payment declines had opened the circuit breaker for a
+  while. Absolute numbers aren't comparable with the other tables: they come from a different session.
 - **user-service and product-service: 10.** Saturated user-service had 76 callers waiting for a connection, but its CPU
   was at 100%: more connections would only move the queue.
-- **PostgreSQL** allows 100 connections, 3 reserved. One instance of each service uses up to 40, so a second instance of
-  each still fits and a third doesn't.
+- **PostgreSQL** allows 100 connections, 3 reserved. One instance of each service uses up to 30, so three instances of
+  each still fit, with little to spare.
 
 **Request threads: unchanged.** Tomcat's default maximum is 200. Saturation reached about 140 threads in the process
 without trouble, and the memory check above includes them. Each client waits for its answer, so more than 100
@@ -185,7 +186,8 @@ old limits).
 | CPU, cores | 0.46 | 0.23 | 0.13 | 0.13 |
 | Swap, OOM kills, restarts | 0 | 0 | 0 | 0 |
 
-This table was measured with 10 order connections. With 20, the saturating run peaked at 547 MiB for order-service.
+Measured before the order flow changed (section 6, connection pools). In the saturating runs after it, order-service
+peaked at 542 MiB.
 
 ## 8. Resizing
 

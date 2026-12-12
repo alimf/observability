@@ -85,6 +85,8 @@ files, never the `CLAUDE.md` stubs that import them.
   JVM flags or pool sizes.
 - `docs/container-security.md`: container restrictions, Actuator exposure, secret injection and the justified exceptions.
   Read it before changing users, capabilities, mounts or secrets.
+- `docs/container-lifecycle.md`: graceful shutdown, restart policies, observed behaviour when PostgreSQL or telemetry is
+  down, and known resilience limitations. Read it before changing timeouts, pools or restart policies.
 - `docs/instrumentation-strategy.md` (*Accepted*, ADR-0009 and ADR-0010): OpenTelemetry stays primary; Micrometer meters
   are exported only through the agent's bridge, allow-listed. Final ownership matrix in §12.3, rules, alerts and
   validation in §13. Read it before adding a meter, exporting another Micrometer meter or touching metric
@@ -199,6 +201,14 @@ Summary:
 - Re-measure with `scripts/measure_resources.py` after changing limits, JVM flags, pools, the agent or the JDK, and
   update the document. Don't present its numbers as production capacity.
 - Connection pools of all services and instances must fit PostgreSQL's 100 connections.
+
+**Container lifecycle** (`docs/container-lifecycle.md`)
+
+- Keep this order when changing a timeout: wait for a DB connection (5 s) < gateway `response-timeout` (10 s) < shutdown
+  phase (20 s) < Compose `stop_grace_period` (40 s). `ApplicationConfigurationTest` checks all but the last.
+- The JVM must receive SIGTERM: exec-form `ENTRYPOINT`, no shell wrapper.
+- Long-running containers use `restart: on-failure`, one-shot jobs none.
+- Telemetry must never block startup, readiness or a request.
 
 **Container hardening** (`docs/container-security.md`)
 

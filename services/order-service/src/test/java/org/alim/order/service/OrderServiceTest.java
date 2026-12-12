@@ -10,6 +10,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.transaction.support.TransactionOperations;
 
 import org.alim.order.observability.OrderMetrics;
 import org.alim.order.api.CreateOrderRequest;
@@ -48,7 +50,8 @@ class OrderServiceTest {
 
   @BeforeEach
   void setUp() {
-    orderService = new OrderService(orderRepository, paymentClient, metrics);
+    orderService = new OrderService(orderRepository, paymentClient, metrics,
+            TransactionOperations.withoutTransaction());
       lenient().when(orderRepository.save(any(Order.class)))
       .thenAnswer(invocation -> invocation.getArgument(0));
   }
@@ -81,6 +84,33 @@ class OrderServiceTest {
     assertThat(order.getStatus()).isEqualTo(OrderStatus.FAILED);
     verify(metrics).orderCreationFailure();
   }
+
+    @Test
+    void createDoesNotMarkAPaidOrderFailedWhenTheDatabaseFailsAfterThePayment() {
+
+        Order order = Order.create(CUSTOMER_ID, AMOUNT);
+        when(orderRepository.findById(any()))
+                .thenThrow(new DataAccessResourceFailureException("database gone"))
+                .thenReturn(Optional.of(order));
+
+        assertThatThrownBy(() -> orderService.create(CUSTOMER_ID, new CreateOrderRequest(AMOUNT)))
+                .isInstanceOf(DataAccessResourceFailureException.class);
+
+        // The customer was charged, so the order must not look failed.
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CREATED);
+        verify(metrics).orderPaymentSuccess();
+        verify(metrics).orderCreationFailure();
+    }
+
+    @Test
+    void createReportsThePaymentErrorEvenIfTheOrderCannotBeMarkedFailed() {
+
+        when(orderRepository.findById(any())).thenThrow(new DataAccessResourceFailureException("database gone"));
+        doThrow(new PaymentException("declined")).when(paymentClient).authorize(any(), any());
+
+        assertThatThrownBy(() -> orderService.create(CUSTOMER_ID, new CreateOrderRequest(AMOUNT)))
+                .isInstanceOf(PaymentException.class);
+    }
 
     @Test
     void createAssignsOrderToAuthenticatedUser() {
@@ -124,6 +154,7 @@ class OrderServiceTest {
 
         UUID orderId = UUID.randomUUID();
         Order order = Order.create(CUSTOMER_ID, AMOUNT);
+        order.markPaid();
         order.cancel();
         when(orderRepository.findByIdAndCustomerId(orderId, CUSTOMER_ID)).thenReturn(Optional.of(order));
 

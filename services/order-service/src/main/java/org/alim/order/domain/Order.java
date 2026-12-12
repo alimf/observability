@@ -92,12 +92,13 @@ public class Order {
   }
 
     /**
-     * Cancels an order that has not already ended. Refunding a captured payment is out of scope
-     * for the simulated payment client.
+     * Cancels a paid order. Not a {@code CREATED} one: its payment is in progress or its result is unknown, and the
+     * customer could be charged for a cancelled order. Refunding a captured payment is out of scope for the simulated
+     * payment client.
      */
     public void cancel() {
 
-        if (status == OrderStatus.CANCELLED || status == OrderStatus.FAILED) {
+        if (status != OrderStatus.PAID) {
             throw new OrderStateException(id, status, "cancelled");
         }
 

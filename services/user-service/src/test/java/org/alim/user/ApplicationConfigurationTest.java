@@ -1,8 +1,10 @@
 package org.alim.user;
 
 import java.io.IOException;
+import java.time.Duration;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.FileSystemResource;
@@ -69,5 +71,16 @@ class ApplicationConfigurationTest {
     void portComesFromTheServiceSpecificVariable() throws IOException {
 
         assertThat(environment("USER_SERVICE_HTTP_PORT", "9081").getProperty("server.port")).isEqualTo("9081");
+    }
+
+    @Test
+    void databaseWaitAndShutdownDeadlineFitTheGatewayTimeout() throws IOException {
+
+        // The gateway answers 504 after 10s (its response-timeout); Compose kills the container after 40s.
+        assertThat(environment().getProperty("spring.datasource.hikari.connection-timeout", Long.class))
+                .isLessThan(10_000);
+        assertThat(DurationStyle.detectAndParse(
+                environment().getRequiredProperty("spring.lifecycle.timeout-per-shutdown-phase")))
+                .isBetween(Duration.ofSeconds(11), Duration.ofSeconds(25));
     }
 }

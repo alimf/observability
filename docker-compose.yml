@@ -20,11 +20,16 @@ x-unprivileged: &unprivileged
   cap_drop: [ ALL ]
   security_opt: [ "no-new-privileges:true" ]
 
+# Restart policy of everything below except the one-shot jobs: on-failure, so a crash or an OOM kill doesn't end the
+# database or telemetry until someone notices. After `stop`, or when Docker itself restarts, they stay down until the
+# next `up` (docs/container-lifecycle.md).
+
 services:
 
   # Admin account only (used by postgres-init). The services log in with their own roles below.
   postgres:
     image: postgres:16-alpine
+    restart: on-failure
     # Starts as root, looks through the data directory and switches to the postgres user: these capabilities only. The
     # named volume already belongs to that user; a bind mount would also need CHOWN and FOWNER.
     cap_drop: [ ALL ]
@@ -84,6 +89,7 @@ services:
   prometheus:
     <<: *unprivileged
     image: prom/prometheus:v2.54.1
+    restart: on-failure
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -111,6 +117,7 @@ services:
   alertmanager:
     <<: *unprivileged
     image: prom/alertmanager:v0.27.0
+    restart: on-failure
     volumes:
       - ./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
     ports:
@@ -140,6 +147,7 @@ services:
   tempo:
     <<: *unprivileged
     image: grafana/tempo:2.6.1
+    restart: on-failure
     depends_on:
       tempo-init:
         condition: service_completed_successfully
@@ -164,6 +172,7 @@ services:
   loki:
     <<: *unprivileged
     image: grafana/loki:3.7.9
+    restart: on-failure
     command: [ "-config.file=/etc/loki/loki.yaml" ]
     volumes:
       - ./deploy/loki/loki.yaml:/etc/loki/loki.yaml:ro
@@ -181,6 +190,7 @@ services:
   otel-collector:
     <<: *unprivileged
     image: otel/opentelemetry-collector-contrib:0.116.1
+    restart: on-failure
     command: [ "--config=/etc/otelcol/config.yaml" ]
     volumes:
       - ./deploy/otel/collector.yaml:/etc/otelcol/config.yaml:ro
@@ -207,6 +217,7 @@ services:
   grafana:
     <<: *unprivileged
     image: grafana/grafana:11.2.0
+    restart: on-failure
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
