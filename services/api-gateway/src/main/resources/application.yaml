@@ -40,9 +40,16 @@ management:
         include:
           - health
           - info
+    # Every other endpoint (env, configprops, loggers, heapdump, ...) is switched off, not just unexposed, so a stray
+    # MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=* can't publish it (docs/container-security.md).
+    access:
+      default: none
 
   endpoint:
+    info:
+      access: read-only
     health:
+      access: read-only
       probes:
         enabled: true
       # Probe groups (Kubernetes liveness/readiness/startup probes and the Compose healthcheck use them). The gateway

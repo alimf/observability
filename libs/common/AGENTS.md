@@ -12,7 +12,8 @@ Shared, auto-configured platform code for every **servlet** service (`CommonAuto
 - `GlobalExceptionHandler`: lowest-precedence advice that extends `ResponseEntityExceptionHandler`, produces RFC 9457
   `ProblemDetail` with `code` + `timestamp`, and adds `errors` for validation. `ProblemDetails.of(..)` is the only way
   services build error bodies.
-- A default stateless JWT resource-server `SecurityFilterChain`: `/actuator/**` open, plus
+- A default stateless JWT resource-server `SecurityFilterChain`: `/actuator/health/**` and
+  `/actuator/info` open, any other `/actuator/**` `ROLE_ADMIN` only, plus
   `app.security.public-paths` (`"<pattern>"` or `"<METHOD> <pattern>"`), authorities from the `roles` claim →
   `ROLE_*`, and 401/403 as ProblemDetail. A service that defines its own `SecurityFilterChain` opts out.
 - `CurrentUser.id(jwt)`: the acting user's UUID (token `sub`). A malformed subject is a 401.

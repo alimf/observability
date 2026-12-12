@@ -105,7 +105,9 @@ public class CommonAutoConfiguration {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> {
                     // The collector/probes reach health without credentials. Move management to its own port when deploying.
-                    authorize.requestMatchers("/actuator/**").permitAll();
+                    authorize.requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll();
+                    // Any other endpoint is off by default (management.endpoints.access); if one is enabled, admins only.
+                    authorize.requestMatchers("/actuator/**").hasRole("ADMIN");
                     properties.publicPaths().forEach(entry -> permit(authorize, entry));
                     authorize.anyRequest().authenticated();
                 })

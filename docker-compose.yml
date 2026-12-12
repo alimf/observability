@@ -12,11 +12,24 @@
 # wget). Loki and the Collector are distroless, without any shell or client, so they have none; nothing waits for
 # their health. Every check has a bounded start window, so `docker compose up -d --wait --wait-timeout <s>` either
 # reports everything healthy or fails; there are no sleeps.
+
+# Hardening of the third-party images (docs/container-security.md): only what each image was checked to work with. These
+# six run as a non-root user from the start and need no capability. Their root filesystem stays writable:
+# Grafana and Tempo write outside their volumes, and the rest wasn't worth a restriction that an image update can break.
+x-unprivileged: &unprivileged
+  cap_drop: [ ALL ]
+  security_opt: [ "no-new-privileges:true" ]
+
 services:
 
   # Admin account only (used by postgres-init). The services log in with their own roles below.
   postgres:
     image: postgres:16-alpine
+    # Starts as root, looks through the data directory and switches to the postgres user: these capabilities only. The
+    # named volume already belongs to that user; a bind mount would also need CHOWN and FOWNER.
+    cap_drop: [ ALL ]
+    cap_add: [ DAC_OVERRIDE, SETGID, SETUID ]
+    security_opt: [ "no-new-privileges:true" ]
     environment:
       POSTGRES_DB: observability
       POSTGRES_USER: observability
@@ -42,7 +55,9 @@ services:
   # The services read the same USER/ORDER/PRODUCT_DB_PASSWORD variables (unless DB_PASSWORD is set), so one .env
   # configures both sides. All default to the role name.
   postgres-init:
+    <<: *unprivileged
     image: postgres:16-alpine
+    user: postgres # only a psql client
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,6 +82,7 @@ services:
     restart: "no"
 
   prometheus:
+    <<: *unprivileged
     image: prom/prometheus:v2.54.1
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -93,6 +109,7 @@ services:
       retries: 3
 
   alertmanager:
+    <<: *unprivileged
     image: prom/alertmanager:v0.27.0
     volumes:
       - ./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
@@ -112,12 +129,16 @@ services:
   tempo-init:
     image: grafana/tempo:2.6.1
     user: root
+    cap_drop: [ ALL ]
+    cap_add: [ CHOWN ] # the one thing it does
+    security_opt: [ "no-new-privileges:true" ]
     entrypoint: [ "chown", "10001:10001", "/tmp/tempo" ]
     network_mode: none # only touches its volume
     volumes:
       - tempo-data:/tmp/tempo
 
   tempo:
+    <<: *unprivileged
     image: grafana/tempo:2.6.1
     depends_on:
       tempo-init:
@@ -141,6 +162,7 @@ services:
   # Log storage. Distroless image (no shell/wget), so no in-container healthcheck;
   # readiness is http://localhost:3100/ready. Prometheus doesn't scrape it (only the Collector, job otel-collector).
   loki:
+    <<: *unprivileged
     image: grafana/loki:3.7.9
     command: [ "-config.file=/etc/loki/loki.yaml" ]
     volumes:
@@ -157,6 +179,7 @@ services:
   # Vendor-neutral telemetry gateway: receives OTLP from the services and fans out to the backends.
   # Distroless image, so no in-container healthcheck; readiness is http://localhost:13133.
   otel-collector:
+    <<: *unprivileged
     image: otel/opentelemetry-collector-contrib:0.116.1
     command: [ "--config=/etc/otelcol/config.yaml" ]
     volumes:
@@ -182,6 +205,7 @@ services:
         condition: service_started
 
   grafana:
+    <<: *unprivileged
     image: grafana/grafana:11.2.0
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}

@@ -230,7 +230,8 @@ limitations (for example, 10 s gauges miss sub-second bursts) are in
 > Alertmanager has no receiver configured. Add one in `deploy/alertmanager/alertmanager.yml` to get notifications.
 
 > [!WARNING]
-> `/actuator/**` is unauthenticated. Don't expose these ports to an untrusted network.
+> Actuator health and info are unauthenticated; every other Actuator endpoint is switched off.
+> Don't expose these ports to an untrusted network.
 
 ---
 
@@ -315,11 +316,14 @@ docker build --build-arg SERVICE=user-service --build-arg ARTIFACTS=prebuilt \
   --build-context prebuilt=services/user-service/build/docker -t observability/user-service:local .
 
 # Run it against the Compose infrastructure
-docker run --rm -p 8081:8081 --read-only --tmpfs /tmp --cpus 2 --memory 640m --memory-swap 640m \
+docker run --rm -p 127.0.0.1:8081:8081 --read-only --tmpfs /tmp --cap-drop ALL \
+  --security-opt no-new-privileges --pids-limit 512 --cpus 2 --memory 640m --memory-swap 640m \
   -e DB_HOST=host.docker.internal \
   -e OTEL_EXPORTER_OTLP_ENDPOINT=http://host.docker.internal:4318 \
   observability/user-service:local
 ```
+
+Restrictions, how to inject secrets, and the exceptions: [`docs/container-security.md`](docs/container-security.md).
 
 The image runs as a non-root user with the OpenTelemetry agent attached (`OTEL_SERVICE_NAME` = the service name).
 Configure it with the variables above. Add JVM options with `JDK_JAVA_OPTIONS`; `JAVA_TOOL_OPTIONS` would replace the
