@@ -116,7 +116,7 @@ services:
     environment:
       <<: *app-environment
       JDK_JAVA_OPTIONS: ${ORDER_SERVICE_JVM_OPTIONS:--XX:+UseSerialGC}
-      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_SERVICE_DB_POOL_SIZE:-20} # an order holds one during payment
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_SERVICE_DB_POOL_SIZE:-10}
       DB_HOST: postgres
       DB_PORT: "5432"
       ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}

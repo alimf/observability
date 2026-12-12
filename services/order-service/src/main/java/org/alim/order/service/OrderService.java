@@ -14,11 +14,15 @@ import org.alim.order.api.PageResponse;
 import org.alim.order.api.UpdateOrderRequest;
 import org.alim.order.domain.Order;
 import org.alim.order.domain.OrderNotFoundException;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class OrderService {
@@ -26,26 +30,33 @@ public class OrderService {
   private final OrderRepository orderRepository;
   private final PaymentClient paymentClient;
   private final OrderMetrics metrics;
+  private final TransactionOperations transactions;
 
-  @Transactional
+  /**
+   * Three steps, two short transactions: commit the order as {@code CREATED}, authorize the payment without a
+   * transaction (no database connection is held while the provider answers), then commit the outcome. So nobody is
+   * charged for an order that isn't stored. An order that stays {@code CREATED} has an unknown payment result: the
+   * process or the database failed in between.
+   */
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
   public OrderResponse create(UUID userId, CreateOrderRequest request) {
 
-      Order order = createPendingOrder(userId, request);
+    // Templates, because @Transactional on methods of this class would be ignored for calls from within it.
+    Order order = transactions.execute(status -> orderRepository.save(Order.create(userId, request.amount())));
 
-      long startNanos = System.nanoTime();
+    metrics.ordersCreated();
+
+    long startNanos = System.nanoTime();
 
     try {
 
-      paymentClient.authorize(order.getId(), order.getAmount());
+      authorizePayment(order);
 
-      metrics.orderPaymentSuccess();
+      return recordPayment(order.getId());
 
-      return OrderResponse.from(markPaid(order.getId()));
-
-    } catch (Exception exception) {
+    } catch (RuntimeException exception) {
 
       metrics.orderCreationFailure();
-      markFailed(order.getId());
 
       throw exception;
 
@@ -55,39 +66,51 @@ public class OrderService {
     }
   }
 
-  @Transactional
-  Order createPendingOrder(UUID userId, CreateOrderRequest request) {
+  private void authorizePayment(Order order) {
 
-    Order order = Order.create(
-            userId,
-      request.amount()
-    );
+    try {
 
-    orderRepository.save(order);
+      paymentClient.authorize(order.getId(), order.getAmount());
 
-    metrics.ordersCreated();
+    } catch (RuntimeException paymentFailure) {
 
-    return order;
+      try {
+        transactions.executeWithoutResult(status -> find(order.getId()).markFailed());
+      } catch (RuntimeException exception) {
+        // The caller still gets the payment error, which is what happened to the order.
+        log.error("Payment of order {} failed, but the order could not be marked FAILED", order.getId(), exception);
+      }
+
+      throw paymentFailure;
+    }
+
+    metrics.orderPaymentSuccess();
   }
 
-  @Transactional
-  Order markPaid(UUID orderId) {
+  private OrderResponse recordPayment(UUID orderId) {
 
-    Order order = orderRepository
+    try {
+
+      return transactions.execute(status -> {
+        Order order = find(orderId);
+        order.markPaid();
+        return OrderResponse.from(order);
+      });
+
+    } catch (RuntimeException exception) {
+
+      // Not FAILED: the customer has been charged.
+      log.error("Order {} was paid, but could not be marked PAID and stays CREATED", orderId, exception);
+
+      throw exception;
+    }
+  }
+
+  private Order find(UUID orderId) {
+
+    return orderRepository
       .findById(orderId)
       .orElseThrow(() -> new OrderNotFoundException(orderId));
-
-    order.markPaid();
-
-    return order;
-  }
-
-  @Transactional
-  void markFailed(UUID orderId) {
-
-    orderRepository
-      .findById(orderId)
-      .ifPresent(Order::markFailed);
   }
 
     public OrderResponse get(UUID userId, UUID id) {

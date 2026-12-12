@@ -22,9 +22,9 @@ What matters most for adding Product and Inventory services:
    partial failure handling.
 2. **An order today is a single client-supplied `amount`.** There are no line items, products or prices.
    Integrating a catalog changes the order domain model and the `POST /api/v1/orders` contract.
-3. **The order transaction design doesn't support a multi-step workflow yet.** The payment call runs inside the
-   database transaction, and `FAILED` orders are rolled back rather than saved. Reserving stock before payment and
-   releasing it on failure needs saved intermediate states first.
+3. **The order flow is only partly ready for a multi-step workflow.** Since 2026-12-12 the order is committed before the
+   payment and `FAILED` orders are kept. Reserving stock before payment still needs more intermediate states and a
+   reconciliation job for interrupted orders.
 4. **There's no service discovery, container images or CI.** That's fine for three services run with `bootRun`.
    With five, it becomes the main operational friction.
 
@@ -340,7 +340,7 @@ Severity reflects impact after Product and Inventory are added, not in the curre
 
 | ID | Risk | Evidence | Impact | Severity | Recommendation |
 |---|---|---|---|---|---|
-| R1 | The remote payment call runs inside the order's DB transaction; `FAILED` orders aren't saved (rolled back with the exception). | `OrderService.create` is `@Transactional` and calls `paymentClient.authorize`. The helper `@Transactional` methods are self-invoked (no proxy). | A database connection is held for up to ~1s per order across retries. No audit trail of failures. Reserve → release can't work if the failed state disappears. | High | Short transactions per step (separate bean or `TransactionTemplate`). Save `PENDING` before remote calls and `FAILED`/`REJECTED` after. |
+| R1 | **Resolved 2026-12-12** (`OrderService.create` commits the order before the payment, outside a transaction; reconciliation is still open, R7). Was: the remote payment call runs inside the order's DB transaction; `FAILED` orders aren't saved (rolled back with the exception). | `OrderService.create` is `@Transactional` and calls `paymentClient.authorize`. The helper `@Transactional` methods are self-invoked (no proxy). | A database connection is held for up to ~1s per order across retries. No audit trail of failures. Reserve → release can't work if the failed state disappears. | High | Short transactions per step (separate bean or `TransactionTemplate`). Save `PENDING` before remote calls and `FAILED`/`REJECTED` after. |
 | R2 | Order price comes from the client. | `CreateOrderRequest.amount` is client input. | Once a catalog exists, clients could set their own price. | High (with catalog) | Compute the total server-side from Product prices and snapshot them in order lines. |
 | R3 | The gateway response timeout (10s) is shorter than the assistant's model call (60s timeout, 2 retries). | `api-gateway` `response-timeout: 10s`. order-service `spring.ai.anthropic.timeout: 60s`, `max-retries: 2`. | Slow `/api/v1/chat` requests return a gateway timeout while order-service keeps working on a reply nobody receives. | Medium (today) | Per-route `response-timeout` metadata for the chat route, or align the timeouts. |
 | R4 | Retry and circuit breaker treat business declines as transient failures. | No `retry-exceptions`/`ignore-exceptions`/`record-exceptions` on `paymentClient`. `PaymentException` is used for declines and interruptions alike. | Declines are retried (wrong for a real gateway, and risks double charges without idempotency). Normal decline rates can open the breaker. The same pattern copied to product/inventory clients would retry `409 INSUFFICIENT_STOCK`. | Medium | Separate transient from business exceptions. Retry only transient ones. Pass an idempotency key (`orderId`) to authorize. |

@@ -16,7 +16,7 @@ Content-Type: application/json
 ### Orders
 ###
 
-### Create an order (201 + Location). Saves {{orderId}}. Payment is simulated: ~10% end in 502 PAYMENT_FAILED.
+### Create an order (201 + Location). Saves {{orderId}}. Payment is simulated: a few end in 502 PAYMENT_FAILED, kept as FAILED.
 POST {{orderService}}/api/v1/orders
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -42,7 +42,7 @@ Authorization: Bearer {{token}}
 GET {{orderService}}/api/v1/orders/{{orderId}}
 Authorization: Bearer {{token}}
 
-### Cancel it (a second cancel returns 409)
+### Cancel it (only a PAID order; a second cancel returns 409)
 PATCH {{orderService}}/api/v1/orders/{{orderId}}
 Authorization: Bearer {{token}}
 Content-Type: application/json

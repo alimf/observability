@@ -8,19 +8,19 @@ Owns orders and the order assistant. Package root `org.alim.order`; database `or
   `{status: CANCELLED}`.
 - The customer is always the token subject (`CreateOrderRequest` has no customer field). Lookups use
   `findByIdAndCustomerId`, so other users' orders are `404`.
-- Lifecycle: `CREATED → PAID | FAILED`, and `→ CANCELLED` unless already `CANCELLED`/`FAILED`.
+- Lifecycle: `CREATED → PAID | FAILED`, and `PAID → CANCELLED`. A `CREATED` order can't be cancelled (409): its payment is
+  in progress or its result is unknown.
   `OrderStatus.PAYMENT_PENDING` is unused.
 - Transitions are methods on `Order`. A new one is a new entity method plus a `switch` case in `OrderService.update`;
   an invalid one throws `OrderStateException` (409).
-- `OrderService.create` saves `CREATED` → `PaymentClient.authorize` → `PAID`/`FAILED`, and records metrics and
-  timing around the payment call.
-- **Known transaction caveat:**
-  - The package-private `@Transactional` helpers (`createPendingOrder`, `markPaid`, `markFailed`) are self-invoked, so
-    their annotations have no effect.
-  - Everything runs in `create()`'s single transaction. It rolls back when the payment exception is rethrown, so
-    `FAILED` orders are never persisted.
-  - Don't "fix" this as a side effect of another change. It needs its own decision (e.g. a separate bean or
-    `TransactionTemplate`) and a test.
+- `OrderService.create` is two short transactions around the payment, never one:
+  1. Commit the order as `CREATED`.
+  2. `PaymentClient.authorize` with **no transaction open**, so no connection is held and nobody is charged for an order
+     that isn't stored.
+  3. Commit `PAID`, or `FAILED` if the payment failed. `FAILED` orders are kept and appear in the customer's list.
+- It uses `TransactionOperations`, because `@Transactional` is ignored on methods called from the same class.
+- If the database fails after a successful payment, the order stays `CREATED` and an ERROR is logged. Never mark it
+  `FAILED`: the customer was charged. Nothing reconciles such orders yet (`docs/container-lifecycle.md` section 5).
 - Deliberately no Spring Data REST dependency: it would auto-export repositories and bypass ownership checks.
 
 ## Payment and resilience
@@ -79,6 +79,7 @@ Resource server only: validates RS256 tokens from user-service via `USER_SERVICE
 
 ## Tests
 
+- `OrderPaymentFlowTest`: the order is committed before the payment, outside any transaction; failed orders are kept.
 - `MicrometerMetersTest`: which meters exist and their buckets. `ResilienceMetricsTest`: they count controlled failures
   exactly.
 - `HealthProbesTest`: an open payment circuit breaker doesn't make the service unready.

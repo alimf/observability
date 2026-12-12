@@ -198,8 +198,8 @@ the container, which is acceptable because everything in it is provisioned.
 - **Multiple replicas:** Flyway holds a PostgreSQL advisory lock while migrating, so concurrent starts are safe.
 - **order-service** also needs its Spring AI session tables. They come from its Flyway `V1.002`, not from Spring AI
   (`initialize-schema: never`), so there's nothing extra to do.
-- **Connections:** the three services with a database use up to 30 on the host (HikariCP default 10 each) and 40 in
-  containers (order-service 20), below PostgreSQL's default 100 (`docs/resource-sizing.md`).
+- **Connections:** the three services with a database use up to 30 (HikariCP default 10 each),
+  below PostgreSQL's default 100 (`docs/resource-sizing.md`).
 
 ### 2.6 Metrics, logging and tracing
 
