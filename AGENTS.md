@@ -81,6 +81,8 @@ files, never the `CLAUDE.md` stubs that import them.
 - `docs/dockerization.md` (*Proposed*, but its plan is implemented): the image, `compose.app.yml`, networks, health
   checks and telemetry in containers, with the reasons. Read it before touching the `Dockerfile`, Compose files or
   container configuration.
+- `docs/resource-sizing.md`: measured CPU, memory, heap and pool sizing of the containers. Read it before changing limits,
+  JVM flags or pool sizes.
 - `docs/instrumentation-strategy.md` (*Accepted*, ADR-0009 and ADR-0010): OpenTelemetry stays primary; Micrometer meters
   are exported only through the agent's bridge, allow-listed. Final ownership matrix in §12.3, rules, alerts and
   validation in §13. Read it before adding a meter, exporting another Micrometer meter or touching metric
@@ -185,6 +187,16 @@ Summary:
 - `OTEL_SERVICE_NAME` comes from the image (`SERVICE`), so the Prometheus `job` stays the Gradle project name.
 - Run a service either on the host or in a container. A `bootRun` on a port the container publishes still starts
   (wildcard bind) and splits traffic and telemetry between two instances (`docs/dockerization.md` 4.7).
+
+**Container resources** (`docs/resource-sizing.md`)
+
+- Every service has a CPU and a memory limit without swap (`<SERVICE>_CPU_LIMIT`, `<SERVICE>_MEMORY_LIMIT`). The JVM reads
+  them; the heap is 35% of the memory limit (`MaxRAMPercentage` in the `Dockerfile`), never a fixed `-Xmx`.
+- 200–320 MiB per service is outside the heap, about 100 MiB of it the OTel agent. Check that sum before changing a limit
+  or the percentage.
+- Re-measure with `scripts/measure_resources.py` after changing limits, JVM flags, pools, the agent or the JDK, and
+  update the document. Don't present its numbers as production capacity.
+- Connection pools of all services and instances must fit PostgreSQL's 100 connections.
 
 **Compose networking** (`docs/dockerization.md` 4.5)
 

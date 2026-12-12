@@ -198,7 +198,8 @@ the container, which is acceptable because everything in it is provisioned.
 - **Multiple replicas:** Flyway holds a PostgreSQL advisory lock while migrating, so concurrent starts are safe.
 - **order-service** also needs its Spring AI session tables. They come from its Flyway `V1.002`, not from Spring AI
   (`initialize-schema: never`), so there's nothing extra to do.
-- **Connections:** four services × HikariCP default 10 = up to 40 connections, well below PostgreSQL's default 100.
+- **Connections:** the three services with a database use up to 30 on the host (HikariCP default 10 each) and 40 in
+  containers (order-service 20), below PostgreSQL's default 100 (`docs/resource-sizing.md`).
 
 ### 2.6 Metrics, logging and tracing
 
@@ -250,7 +251,7 @@ Points to watch:
 | C7 | **Same ports in both modes** | A containerized service and its host-run twin can't both run | Containers are opt-in (`compose.app.yml`) and replace their host counterparts (D2) |
 | C8 | **Startup ordering** (`postgres-init` must finish first; order/product need user-service only lazily) | Flyway/login failures on a fresh volume | `depends_on` with `service_completed_successfully` for `postgres-init`. No hard dependency on user-service: JWKS is fetched on the first authenticated request |
 | C9 | **Shutdown:** Docker's default stop timeout (10s) is shorter than the 30s graceful shutdown phase | In-flight requests are killed with SIGKILL | `stop_grace_period: 40s`, an exec-form `ENTRYPOINT` so the JVM receives SIGTERM, and `init: true` to reap child processes (D10) |
-| C10 | **Container memory** | The JVM sizes its heap from the container limit; without a limit it may assume the whole Docker VM | Set `mem_limit` per service and `-XX:MaxRAMPercentage=75` (D10) |
+| C10 | **Container memory** | The JVM sizes its heap from the container limit; without a limit it may assume the whole Docker VM | CPU and memory limits per service, no swap, `-XX:MaxRAMPercentage=35` (originally 75, which overcommitted: `docs/resource-sizing.md`) (D10) |
 | C11 | **Testcontainers tests inside `docker build`** would need Docker-in-Docker | Image builds would fail or be slow | The image build runs `bootJar` only; tests stay in `./gradlew build` on the host/CI (D6) |
 | C12 | **Large build context** (`build/`, `.gradle/`, `.idea/`, `prompts/`) | Slow builds, cache misses | Add a `.dockerignore`. Done: the context went from about 400 MB / 1,800 files (375 MB of it `services/*/build`) to about 1 MB / 130 files; see 4.2 |
 | C13 | Doc/config drift seen during the inspection, not blocking: `collector.yaml` and root AGENTS.md mention `--web.enable-otlp-receiver` (the Prometheus 3 flag), but Compose runs Prometheus 2.54.1 with `--enable-feature=otlp-write-receiver`, which is correct for 2.x. The Loki comment in `docker-compose.yml` says Prometheus scrapes Loki's `/metrics`, but `prometheus.yml` has no such job | Misleading docs | Fix the comments in a separate small change |
@@ -361,8 +362,9 @@ Properties of the image:
   without them the agent's default `http://localhost:4318` and the Collector's default `local` apply, exactly as
   before for `bootRun`. Application configuration comes from the environment (D7).
 - **`OTEL_SERVICE_NAME` defaults to `SERVICE`**, the Gradle project name, which alerts and dashboards depend on.
-- **`JAVA_TOOL_OPTIONS`** defaults to `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError`. Setting it at run time
-  replaces the defaults, so repeat the ones to keep. Arguments to `docker run` go to the application.
+- **`JAVA_TOOL_OPTIONS`** defaults to `-XX:MaxRAMPercentage=35 -XX:+ExitOnOutOfMemoryError`. Setting it at run time
+  replaces the defaults; add or override single flags with `JDK_JAVA_OPTIONS` instead. `MALLOC_ARENA_MAX=2` limits
+  native memory fragmentation (`docs/resource-sizing.md`). Arguments to `docker run` go to the application.
 - **Non-root, read-only code**: UID/GID 10001 without home or shell; `/app` belongs to root. Runs with
   `--read-only --tmpfs /tmp` (checked). No Gradle, sources, JDK tools or build cache in the image.
 - **Pinned bases** (D16): Docker Official Images, by version tag and multi-platform index digest; the Dockerfile
@@ -406,14 +408,17 @@ host-run values (`DB_HOST=localhost`, ...).
 `JWT_PRIVATE_KEY`/`JWT_PUBLIC_KEY`, and order-service's `ANTHROPIC_API_KEY` and `ASSISTANT_*`. An unset variable isn't
 passed at all, so the application default applies. An empty one would replace the default with "". The database
 passwords use the same `${<SERVICE>_DB_PASSWORD:-<role>}` as `postgres-init`. `JAVA_TOOL_OPTIONS` is deliberately not
-passed through: a value meant for host runs would replace the image's memory settings.
+passed through: a value meant for host runs would replace the image's memory settings. `<SERVICE>_JVM_OPTIONS` sets
+`JDK_JAVA_OPTIONS`, which adds to them.
 
-| Service | Host port | `depends_on` | `mem_limit` |
+| Service | Host port | `depends_on` | Default CPU / memory limit |
 |---|---|---|---|
-| user-service | `127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}` | `postgres-init` completed, `otel-collector` started | 512m |
-| order-service | `127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}` | same | 768m (Spring AI) |
-| product-service | `127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}` | same | 512m |
-| api-gateway | `127.0.0.1:${API_GATEWAY_HTTP_PORT:-8080}` (all interfaces until 4.5) | the three services healthy, `otel-collector` started | 384m |
+| user-service | `127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}` | `postgres-init` completed, `otel-collector` started | 2.0 / 640m |
+| order-service | `127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}` | same | 1.0 / 768m (Spring AI) |
+| product-service | `127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}` | same | 1.0 / 640m |
+| api-gateway | `127.0.0.1:${API_GATEWAY_HTTP_PORT:-8080}` (all interfaces until 4.5) | the three services healthy, `otel-collector` started | 1.0 / 448m |
+
+Limits are configurable (`<SERVICE>_CPU_LIMIT`, `<SERVICE>_MEMORY_LIMIT`); rationale in `docs/resource-sizing.md`.
 
 All four share an `x-app` anchor:
 - `init: true` and `stop_grace_period: 40s`;
@@ -719,7 +724,7 @@ Proposed; confirm before implementation. "Alternatives" lists what was considere
 | D7 | **Configure containers through environment variables only, with `${VAR:host-default}` placeholders in `application.yaml`; no `docker` Spring profile** (implemented in step 0) | Containers differ from host runs only in *where* things are (`postgres`, `user-service`, `otel-collector`), which is exactly what variables are for. The same image then runs in Compose, Kubernetes or anywhere else; a `docker` profile would hard-code Compose host names into the image and add an `application-docker.yaml` per service to keep in sync. The OTLP endpoint isn't Spring configuration at all (agent: `OTEL_EXPORTER_OTLP_ENDPOINT`). Revisit if a container-only *behaviour* difference appears (e.g. different pool sizes or logging) | `application-docker.yaml` per service activated by `SPRING_PROFILES_ACTIVE=docker`; `SPRING_DATASOURCE_URL` repeated per container (before step 0) |
 | D8 | **Service names through Docker DNS on four purpose-built networks (`apps`, `data`, `telemetry`, `monitoring`); every published port on `127.0.0.1`** (implemented, 4.5; originally one network with the gateway on all interfaces) | Each container reaches only what it talks to; nothing is reachable from the LAN, including Postgres with dev passwords; same URLs as the `http/` environments | One `default` network (no isolation); no published service ports (breaks the `direct` environment and Swagger UI on `:8083`); `internal: true` networks (breaks the published ports and order-service's internet access) |
 | D9 | **Compose healthchecks on `/actuator/health/readiness` with a `bash` `/dev/tcp` probe; explicit probe groups: liveness = process only, readiness = process + own database; `service_healthy`/`service_completed_successfully` dependencies; infrastructure checks with the images' own tools** (implemented, 4.6) | No extra packages (C6); liveness can't cause restart storms; readiness reflects whether the service can serve; startup order without sleeps and bounded by the health checks | Install `curl` (larger image, more CVEs); a Java-based probe (JVM start cost every 10s); database in liveness (restarts don't fix a database outage); readiness without the database (traffic to instances that can only fail); sidecar healthchecks for Loki and the Collector (an extra container per service for little gain) |
-| D10 | **Run hardening: non-root UID 10001, read-only root filesystem + `tmpfs /tmp`, `init: true`, `stop_grace_period: 40s`, `mem_limit` + `MaxRAMPercentage=75`, `ExitOnOutOfMemoryError`** | Matches 2.4 (only `/tmp` is written), clean shutdown (C9), predictable memory (C10), and a crashed JVM is restarted instead of limping on | Defaults (root, writable FS): needlessly weaker |
+| D10 | **Run hardening: non-root UID 10001, read-only root filesystem + `tmpfs /tmp`, `init: true`, `stop_grace_period: 40s`, CPU and memory limits without swap + `MaxRAMPercentage=35`, `ExitOnOutOfMemoryError`** | Matches 2.4 (only `/tmp` is written), clean shutdown (C9), predictable memory (C10), and a crashed JVM is restarted instead of limping on | Defaults (root, writable FS): needlessly weaker |
 | D11 | **Secrets only from the environment** (`ANTHROPIC_API_KEY`, JWT keys, DB passwords from the host shell or a git-ignored `.env`); add `.env` to `.gitignore` | Same model as today; nothing sensitive in images or Git | Compose `secrets:` files: better for shared hosts, but Spring reads them only with extra config (`configtree:`). A candidate for the production setup |
 | D12 | **Keep `JWT_ISSUER=http://localhost:8081` in containers** | It is a claim value, not a URL that gets called; changing it means changing it in every service and for every client at once | Set it to `http://user-service:8081`: purely cosmetic and breaks tokens issued by a host-run user-service |
 | D13 | **No Docker log shipping; logs stay on stdout and go to Loki through OTLP** | Already correlated with traces; avoids double ingestion | Loki Docker driver or Promtail/Alloy tailing: duplicates, and loses the OTLP structured metadata |

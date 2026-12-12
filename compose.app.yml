@@ -19,6 +19,12 @@
 # block at the end and docker-compose.yml. Service ports are published on 127.0.0.1 for the http/ "direct" environment,
 # Swagger UI and debugging; containers talk to each other by service name, never through them.
 # Design and decisions: docs/dockerization.md (sections 4.3 and 4.5).
+#
+# Resources: every service has a CPU and a memory limit, which the JVM reads from the cgroup. Override them per service
+# with <SERVICE>_CPU_LIMIT and <SERVICE>_MEMORY_LIMIT. The heap follows the memory limit (MaxRAMPercentage=35 in the
+# image). memswap_limit equals the memory limit, i.e. no swap: otherwise Docker allows as much swap again, and an
+# undersized JVM swaps unnoticed. <SERVICE>_JVM_OPTIONS replaces the JVM flags set here (default: the serial collector,
+# which fits 1 CPU and a small heap). Rationale and measurements: docs/resource-sizing.md.
 
 x-app: &app
   init: true                      # tini as PID 1: forwards SIGTERM to the JVM and reaps child processes
@@ -73,6 +79,8 @@ services:
         SERVICE: user-service
     environment:
       <<: *app-environment
+      JDK_JAVA_OPTIONS: ${USER_SERVICE_JVM_OPTIONS:--XX:+UseSerialGC}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${USER_SERVICE_DB_POOL_SIZE:-10}
       DB_HOST: postgres
       DB_PORT: "5432"
       USER_DB_PASSWORD: ${USER_DB_PASSWORD:-user_service}
@@ -81,7 +89,9 @@ services:
     ports:
       - "127.0.0.1:${USER_SERVICE_HTTP_PORT:-8081}:8081"
     networks: [ apps, data, telemetry ]
-    mem_limit: 512m
+    cpus: ${USER_SERVICE_CPU_LIMIT:-2.0}          # bcrypt: logins are CPU bursts
+    mem_limit: ${USER_SERVICE_MEMORY_LIMIT:-640m}
+    memswap_limit: ${USER_SERVICE_MEMORY_LIMIT:-640m}
     depends_on:
       <<: *app-depends-on
       postgres-init:
@@ -99,6 +109,8 @@ services:
         SERVICE: order-service
     environment:
       <<: *app-environment
+      JDK_JAVA_OPTIONS: ${ORDER_SERVICE_JVM_OPTIONS:--XX:+UseSerialGC}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_SERVICE_DB_POOL_SIZE:-20} # an order holds one during payment
       DB_HOST: postgres
       DB_PORT: "5432"
       ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:-order_service}
@@ -111,7 +123,9 @@ services:
     ports:
       - "127.0.0.1:${ORDER_SERVICE_HTTP_PORT:-8082}:8082"
     networks: [ apps, data, telemetry ] # apps also routes to the internet (Anthropic API)
-    mem_limit: 768m               # Spring AI on top of JPA
+    cpus: ${ORDER_SERVICE_CPU_LIMIT:-1.0}
+    mem_limit: ${ORDER_SERVICE_MEMORY_LIMIT:-768m}         # Spring AI on top of JPA
+    memswap_limit: ${ORDER_SERVICE_MEMORY_LIMIT:-768m}
     depends_on:
       <<: *app-depends-on
       postgres-init:
@@ -129,6 +143,8 @@ services:
         SERVICE: product-service
     environment:
       <<: *app-environment
+      JDK_JAVA_OPTIONS: ${PRODUCT_SERVICE_JVM_OPTIONS:--XX:+UseSerialGC}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PRODUCT_SERVICE_DB_POOL_SIZE:-10}
       DB_HOST: postgres
       DB_PORT: "5432"
       PRODUCT_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:-product_service}
@@ -136,7 +152,9 @@ services:
     ports:
       - "127.0.0.1:${PRODUCT_SERVICE_HTTP_PORT:-8083}:8083"
     networks: [ apps, data, telemetry ]
-    mem_limit: 512m
+    cpus: ${PRODUCT_SERVICE_CPU_LIMIT:-1.0}
+    mem_limit: ${PRODUCT_SERVICE_MEMORY_LIMIT:-640m}
+    memswap_limit: ${PRODUCT_SERVICE_MEMORY_LIMIT:-640m}
     depends_on:
       <<: *app-depends-on
       postgres-init:
@@ -155,13 +173,16 @@ services:
         SERVICE: api-gateway
     environment:
       <<: *app-environment
+      JDK_JAVA_OPTIONS: ${API_GATEWAY_JVM_OPTIONS:--XX:+UseSerialGC}
       USER_SERVICE_URL: http://user-service:8081
       ORDER_SERVICE_URL: http://order-service:8082
       PRODUCT_SERVICE_URL: http://product-service:8083
     ports:
       - "127.0.0.1:${API_GATEWAY_HTTP_PORT:-8080}:8080"
     networks: [ apps, telemetry ]
-    mem_limit: 384m
+    cpus: ${API_GATEWAY_CPU_LIMIT:-1.0}
+    mem_limit: ${API_GATEWAY_MEMORY_LIMIT:-448m}
+    memswap_limit: ${API_GATEWAY_MEMORY_LIMIT:-448m}
     depends_on:
       <<: *app-depends-on
       user-service:

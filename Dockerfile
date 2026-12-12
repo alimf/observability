@@ -102,9 +102,14 @@ COPY --from=layers /layers/application/ ./
 USER 10001:10001
 
 # service.name must equal the Gradle project name: the Prometheus `job` label in alerts and dashboards depends on it.
-# JAVA_TOOL_OPTIONS holds the JVM defaults; setting it at run time replaces them, so repeat the ones you keep.
+# JAVA_TOOL_OPTIONS holds the JVM defaults; setting it at run time replaces them. To add or override single flags, set
+# JDK_JAVA_OPTIONS instead: the java launcher applies it after JAVA_TOOL_OPTIONS. Always run with a memory limit.
+# 35%, not the often-quoted 75%: metaspace, code cache, stacks and the OTel agent take 200-320 MiB outside the heap, most
+# of a container this small. MALLOC_ARENA_MAX caps glibc's per-thread arenas, 55-85 MiB of fragmentation per service.
+# Measurements and how to resize: docs/resource-sizing.md.
 ENV OTEL_SERVICE_NAME=${SERVICE} \
-    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
+    MALLOC_ARENA_MAX=2 \
+    JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=35 -XX:+ExitOnOutOfMemoryError"
 
 # Exec form: no shell in between, so the JVM is PID 1 and gets SIGTERM itself for Spring's graceful shutdown.
 # Arguments to `docker run` are passed to the application (e.g. --server.port=9000).
