@@ -6,8 +6,9 @@
 ![Spring AI](https://img.shields.io/badge/Spring%20AI-2.1.0-6DB33F)
 ![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-OTLP-425CC7)
 
-A small microservice system (**API gateway**, **user service**, **order service**) built to exercise a complete local
-observability stack: **traces, metrics and logs** via OpenTelemetry → Tempo, Prometheus, Loki → Grafana and Alertmanager.
+A small microservice system (**API gateway**, **user service**, **order service**, **product service**) built to
+exercise a complete local observability stack: **traces, metrics and logs** via OpenTelemetry → Tempo, Prometheus,
+Loki → Grafana and Alertmanager.
 
 Payment is simulated (10% declines by default, 20–150 ms latency), so failures, retries and circuit-breaker trips really happen
 and show up in the dashboards.
@@ -109,16 +110,20 @@ by service name on separate Docker networks (`docs/dockerization.md`, section 4.
                          ┌────────────────────┐
   client ──────────────► │ api-gateway :8080  │  routing, X-Request-Id, timeouts
                          └─────────┬──────────┘
-              /api/v1/auth, /users │            │ /api/v1/orders
-                         ┌─────────▼────────┐  ┌▼──────────────────┐
-                         │ user-service     │  │ order-service     │
-                         │ :8081            │  │ :8082             │
-                         │ register, login, │  │ create/get/list/  │
-                         │ issues JWTs      │  │ update own orders │
-                         └───┬──────────┬───┘  └───┬───────────────┘
-                   user_db ◄─┘          │          └─► order_db
-                                        │ GET /.well-known/jwks.json (public keys)
-                                        └───────────► verified locally by order-service
+           ┌───────────────────────┼────────────────────────┐
+           │ /api/v1/auth, /users  │ /api/v1/orders, /chat  │ /api/v1/products
+  ┌────────▼─────────┐   ┌─────────▼─────────┐   ┌──────────▼─────────┐
+  │ user-service     │   │ order-service     │   │ product-service    │
+  │ :8081            │   │ :8082             │   │ :8083              │
+  │ register, login, │   │ create/get/list/  │   │ browse products,   │
+  │ issues JWTs      │   │ update own orders │   │ admins manage them │
+  └──┬───────────┬───┘   └──┬─────────────▲──┘   └──┬──────────────▲──┘
+     ▼           │          ▼             │         ▼              │
+  user_db        │       order_db         │      product_db        │
+                 │                        │                        │
+                 └────────────────────────┴────────────────────────┘
+                   GET /.well-known/jwks.json (public keys): order- and
+                   product-service verify tokens locally
 ```
 
 | Module                   | What it does                                                                           |
@@ -133,7 +138,7 @@ by service name on separate Docker networks (`docs/dockerization.md`, section 4.
 
 | Decision                         | Why                                                                                              |
 |----------------------------------|--------------------------------------------------------------------------------------------------|
-| **Database per service**         | `user_db` and `order_db` with separate login roles. No service reads another's tables.           |
+| **Database per service**         | `user_db`, `order_db` and `product_db` with separate login roles. No service reads another's tables. |
 | **Stateless RS256 JWTs**         | Services verify tokens via cached public keys (JWKS), so no per-request call to the user service. |
 | **User comes from the token**    | Never from the request body. Someone else's order returns `404`, so IDs can't be probed.         |
 | **Zero trust behind the gateway**| The gateway only routes; every service enforces authentication itself.                           |
