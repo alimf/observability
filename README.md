@@ -266,21 +266,6 @@ Don't put per-process variables (`SERVER_PORT`, `DB_PASSWORD`, `OTEL_SERVICE_NAM
 apply to every service started from that shell. Never commit `.env`, keys or other secrets (`.env*`, `secrets/` and
 `*.pem` are git-ignored).
 
-------------------------------------------------|-------------|------------------------------------------------------|
-| `DB_USERNAME` / `DB_PASSWORD`                  | user, order, product | `user_service` / `order_service` / `product_service` (role name = password) |
-| `USER_DB_PASSWORD` / `ORDER_DB_PASSWORD` / `PRODUCT_DB_PASSWORD` | Compose | `user_service` / `order_service` / `product_service`; must equal each service's `DB_PASSWORD` |
-| `POSTGRES_ADMIN_PASSWORD`                      | Compose     | `observability` (admin account; applied only when the volume is created) |
-| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`           | user        | empty → temporary dev keys                           |
-| `JWT_ISSUER` / `JWT_AUDIENCE` ⚠️ must match     | user, order, product | `http://localhost:8081` / `observability-api` |
-| `USER_SERVICE_JWKS_URI`                        | order, product | `http://localhost:8081/.well-known/jwks.json`     |
-| `USER_SERVICE_URL` / `ORDER_SERVICE_URL`       | gateway     | `http://localhost:8081` / `http://localhost:8082`    |
-| `PRODUCT_SERVICE_URL`                          | gateway     | `http://localhost:8083`                              |
-| `ANTHROPIC_API_KEY`                            | order       | empty → `/chat` returns `503`                        |
-| `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
-| `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
-| `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, any `OTEL_*`    | all         | `http://localhost:4318`, sample everything           |
-
 ---
 
 ## Container images
@@ -359,9 +344,9 @@ docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/p:ro" prom/pro
   test rules /p/tests/runtime-rules.test.yml /p/tests/telemetry-rules.test.yml
 ```
 
-In Gradle, `MicrometerMetersTest` (each service) checks which meters exist, their buckets and that no tag carries an
-identifier. order-service's `ResilienceMetricsTest` checks that the Resilience4j meters count controlled failures
-exactly.
+In Gradle, order-service's `MicrometerMetersTest` checks which meters exist, their buckets and that no tag carries an
+identifier; the gateway's checks that its allow-list equals `libs/common`'s and that only log events are created.
+order-service's `ResilienceMetricsTest` checks that the Resilience4j meters count controlled failures exactly.
 
 ---
 
@@ -394,6 +379,5 @@ Not included yet — typical next steps:
 - [ ] Refresh tokens, logout / revocation
 - [ ] Login rate limiting or lockout
 - [ ] Service discovery (routes are static URLs today)
-- [ ] Container images and Compose entries for the services
 - [ ] `Idempotency-Key` for order creation
 - [ ] Event-driven integration (outbox + broker)
