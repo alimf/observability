@@ -10,8 +10,9 @@
 #
 # Health checks (docs/dockerization.md, section 4.6) use only tools that exist in each image (pg_isready, BusyBox
 # wget). Loki and the Collector are distroless, without any shell or client, so they have none; nothing waits for
-# their health. Every check has a bounded start window, so `docker compose up -d --wait --wait-timeout <s>` either
-# reports everything healthy or fails; there are no sleeps.
+# their health. Every check has a bounded start window, so `up -d --wait --wait-timeout <s>` with compose.app.yml
+# either reports everything healthy or fails; there are no sleeps. For this file alone use `make infra-up`: nothing here
+# depends on postgres-init, so `--wait` would report its normal exit as a failure.
 
 # Hardening of the third-party images (docs/container-security.md): only what each image was checked to work with. These
 # six run as a non-root user from the start and need no capability. Their root filesystem stays writable:

@@ -16,6 +16,7 @@ and show up in the dashboards.
 ## Contents
 
 - [Quick start](#quick-start)
+- [Make targets](#make-targets)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [API](#api)
@@ -30,16 +31,32 @@ and show up in the dashboards.
 
 ## Quick start
 
-**Prerequisites:** Docker (with Compose) and JDK 27.
+**Prerequisites**
 
-**1. Start the infrastructure** (Postgres + observability stack):
+| Tool | Needed for |
+|---|---|
+| Docker with Compose v2, running | everything |
+| GNU Make 3.81+ and Python 3.9+ (on macOS both come with the Xcode command line tools) | the `make` targets |
+| JDK 27 | running services on the host, tests, `make image-build-from-jar` |
+| `curl`, `jq` | the examples below |
+
+The ports under [Local URLs](#local-urls) must be free.
+
+**1. and 2. in one step, everything in containers** (no JDK needed; the first build downloads the dependencies):
 
 ```bash
-docker compose up -d
+make stack-up       # build the images, start everything, wait until it is healthy
+make stack-smoke    # optional: test the API and its telemetry
+make stack-down     # when you are done; the data is kept
 ```
 
-**2. Start the services**, each in its own terminal (or, instead, run everything in containers, see
-[Container images](#container-images)):
+**Or run the services on the host**, for development. **1. Start the infrastructure** (Postgres + observability stack):
+
+```bash
+make infra-up       # or: docker compose up -d
+```
+
+**2. Start the services**, each in its own terminal:
 
 ```bash
 ./gradlew :services:user-service:bootRun    # http://localhost:8081
@@ -101,6 +118,51 @@ by service name on separate Docker networks (`docs/dockerization.md`, section 4.
 > [!NOTE]
 > Without configured keys, the user service generates **temporary JWT keys** at startup, so tokens stop working after
 > it restarts. Set `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` for stable keys (see [Configuration](#configuration)).
+
+---
+
+## Make targets
+
+Shortcuts for the Docker commands, the same for everyone. `make` without a target lists them.
+
+| Target | What it does |
+|---|---|
+| `image-build` | Build the service images from source, inside Docker |
+| `image-build-from-jar` | Build the jars with Gradle on the host, then package them |
+| `image-inspect` | Size, layers and contents of the images |
+| `image-lint` | Check the `Dockerfile` (Hadolint) |
+| `image-scan` | Scan the images (Trivy). The first run downloads about 3.6 GB |
+| `infra-up` / `infra-down` | Start / stop only Postgres and the observability tools. `infra-down` refuses while services run in containers |
+| `stack-up` / `stack-down` | Start / stop everything, infrastructure and services |
+| `stack-status` | All containers with state, health and ports |
+| `stack-logs` | Follow the logs |
+| `stack-restart` | Stop and start in dependency order; uses rebuilt images and changed settings, builds nothing |
+| `stack-smoke` | Call the API through the gateway, then look for the traces, metrics and logs of those calls. Leaves a `smoke-...@example.com` user and its orders in the databases |
+| `compose-validate` | Check both Compose configurations |
+| `stack-destroy-data` | ⚠️ **Deletes all data**, see below |
+
+Options go behind the target. The last four can also be set in the shell or in `.env`:
+
+| Option | Default | Example |
+|---|---|---|
+| `SERVICE` | all | `make image-build SERVICE=user-service`, `make stack-logs SERVICE="order-service postgres"`. Works for the `image-*` targets except `image-lint`, and for `stack-up`, `stack-restart` and `stack-logs` |
+| `BUILD` | `1` | `make stack-up BUILD=0` starts existing images, e.g. after `image-build-from-jar` |
+| `TAIL` / `FOLLOW` | `100` / `1` | `make stack-logs TAIL=20 FOLLOW=0` prints and returns |
+| `WAIT_TIMEOUT` | `300` | Seconds to wait for the health checks |
+| `IMAGE_PREFIX` / `IMAGE_TAG` | `observability` / `local` | `make image-build IMAGE_PREFIX=registry.example.com/shop IMAGE_TAG=1.4.0` |
+| `<SERVICE>_IMAGE` | built from the two above | `make stack-up BUILD=0 USER_SERVICE_IMAGE=registry.example.com/user-service@sha256:<digest>` |
+| `COMPOSE_PROJECT_NAME` | name of this folder | `make stack-up COMPOSE_PROJECT_NAME=demo` has its own containers and data |
+
+Use the same options for every command on the same stack: after `make stack-up COMPOSE_PROJECT_NAME=demo`, stop it with
+`make stack-down COMPOSE_PROJECT_NAME=demo`. Only one project can run at a time, because the ports are the same.
+
+**Stopping never deletes data.** `infra-down` and `stack-down` remove containers and networks; the volumes with the
+databases, metrics, traces and logs stay. The only target that deletes them asks for an explicit confirmation:
+
+```bash
+make stack-destroy-data                # only lists the volumes it would delete
+make stack-destroy-data CONFIRM=yes    # stops the stack and deletes them for good
+```
 
 ---
 
@@ -264,6 +326,9 @@ set -a; source .env; set +a
 | `ASSISTANT_MODEL` / `ASSISTANT_EFFORT`         | order       | `claude-opus-5-5` / `low`                            |
 | `ASSISTANT_CONVERSATION_TTL`                   | order       | `7d` (conversations are deleted after this; max 50 messages each) |
 | `PAYMENT_FAILURE_RATE`                         | order       | `0.1` (share of simulated payment attempts that fail; `1.0` opens the circuit breaker) |
+| `IMAGE_PREFIX` / `IMAGE_TAG`                   | containers  | `observability` / `local`: images are `<prefix>/<service>:<tag>` |
+| `USER_SERVICE_IMAGE`, `ORDER_SERVICE_IMAGE`, `PRODUCT_SERVICE_IMAGE`, `API_GATEWAY_IMAGE` | containers | empty → the name above. A full reference for one service |
+| `COMPOSE_PROJECT_NAME`                         | Compose     | name of this folder; prefix of containers, networks and volumes |
 | `<SERVICE>_CPU_LIMIT` / `<SERVICE>_MEMORY_LIMIT` | containers | user `2.0` / `640m`, order `1.0` / `768m`, product `1.0` / `640m`, `API_GATEWAY_*` `1.0` / `448m` |
 | `<SERVICE>_JVM_OPTIONS`                        | containers  | `-XX:+UseSerialGC`; applied after the image's JVM flags |
 | `<SERVICE>_DB_POOL_SIZE`                       | containers: user, order, product | `10` |
@@ -281,6 +346,7 @@ apply to every service started from that shell. Never commit `.env`, keys or oth
 
 One `Dockerfile` builds any service, and `compose.app.yml` runs all four in Compose next to the infrastructure.
 Plain `docker compose up -d` still starts the infrastructure only. Details: `docs/dockerization.md`.
+[Make targets](#make-targets) cover the everyday cases; these are the commands behind them:
 
 ```bash
 # Everything in containers: build the images from source and start infrastructure + services
@@ -395,6 +461,14 @@ order-service's `ResilienceMetricsTest` checks that the Resilience4j meters coun
 | `password authentication failed` for a service role       | The password `postgres-init` set (`USER_DB_PASSWORD`, ...) and the one the service uses differ: `DB_PASSWORD` set for the service, or `.env` not exported into the `bootRun` shell. Align them and re-run `docker compose up -d`. |
 | Tokens rejected after restarting user service              | Temporary keys changed. Log in again, or set `JWT_*_KEY` variables.  |
 | `/chat` returns `503 ASSISTANT_UNAVAILABLE`                | Set `ANTHROPIC_API_KEY` before `bootRun`; the log line names the cause. |
+| `Cannot connect to the Docker daemon` / `failed to connect to the docker API` | Start Docker, then try again. |
+| `port is already allocated` / `address already in use`     | Something else uses the port: another Compose project (`docker compose ls`), a local PostgreSQL, or a `bootRun` service (`lsof -nP -iTCP:8080 -sTCP:LISTEN`). Stop it. The service ports can be changed with `*_HTTP_PORT`. |
+| `make stack-up` or `infra-up` fails or times out           | `make stack-status` shows which container isn't healthy, `make stack-logs SERVICE=<name> FOLLOW=0` why. On a slow machine: `WAIT_TIMEOUT=600`. |
+| `docker compose up -d --wait` fails with `postgres-init-1 exited (0)` | Not an error: Compose counts the finished init job as a failure when only the infrastructure starts. Use `make infra-up`. |
+| Code changes don't show up in the containers               | `stack-restart` and `BUILD=0` don't build. Run `make stack-up`. |
+| `stack-smoke`: `service "api-gateway" is not running`      | Run `make stack-up`, with the same `COMPOSE_PROJECT_NAME`. For services on the host: `python3 scripts/smoke_test.py`. |
+| `stack-smoke` fails at `create an order`                   | With `502` or `503`, payments keep failing: check `PAYMENT_FAILURE_RATE`; an open circuit breaker needs a moment. |
+| The databases are suddenly empty                           | Probably another `COMPOSE_PROJECT_NAME` or folder name, so other volumes. `docker volume ls` shows them all. |
 | Is Loki / the Collector up?                                | `curl localhost:3100/ready` · `curl localhost:13133`                 |
 
 ---
