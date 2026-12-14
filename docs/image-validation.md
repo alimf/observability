@@ -19,6 +19,9 @@ python3 scripts/validate_images.py scan user-service --image registry.example.co
 python3 scripts/validate_images.py inspect                        # size, layers, contents; for reading, never fails
 ```
 
+`make image-lint`, `make image-scan` and `make image-inspect` run the same checks, on the image references Compose uses
+(README, "Make targets"). Make itself exits with 2 for every failure, so use the script where the exit code matters.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Passed |

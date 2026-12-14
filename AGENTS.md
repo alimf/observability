@@ -22,6 +22,8 @@ docker compose up -d                 # Postgres, OTel Collector, Prometheus, Ale
 ./gradlew :services:api-gateway:bootRun     # :8080
 docker build --build-arg SERVICE=user-service -t observability/user-service:local .   # container image (Dockerfile)
 docker compose -f docker-compose.yml -f compose.app.yml up -d --build   # everything in containers (instead of bootRun)
+make                                 # lists the Docker targets: image-*, infra-*, stack-*
+make stack-up stack-smoke            # everything in containers, then test the API and its telemetry
 ./gradlew build                      # compile + test everything
 ./gradlew test                       # all tests; in-memory H2, no compose services needed (product-service's
                                      # PostgreSQL Testcontainers tests run when Docker is up, else they're skipped)

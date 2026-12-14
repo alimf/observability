@@ -390,7 +390,7 @@ docker compose -f docker-compose.yml -f compose.app.yml down            # stop e
 `COMPOSE_FILE=docker-compose.yml:compose.app.yml` in `.env` makes plain `docker compose ...` include both files.
 
 **Images.** Each service has `build` (the root `Dockerfile`, `SERVICE=<name>`) and
-`image: ${<SERVICE>_IMAGE:-observability/<service>:local}` (`USER_SERVICE_IMAGE`, `ORDER_SERVICE_IMAGE`,
+`image: ${<SERVICE>_IMAGE:-${IMAGE_PREFIX:-observability}/<service>:${IMAGE_TAG:-local}}` (`USER_SERVICE_IMAGE`, `ORDER_SERVICE_IMAGE`,
 `PRODUCT_SERVICE_IMAGE`, `API_GATEWAY_IMAGE`):
 
 - Local: `up --build` builds and tags `observability/<service>:local`.
@@ -624,7 +624,8 @@ docker compose -f docker-compose.yml -f compose.app.yml up -d --build --wait --w
   plus 3 failed checks).
 - It fails at once on a container that is *currently* unhealthy, e.g. right after a dependency recovered. Rerun it
   after one check interval (10 s).
-- Works the same for the infrastructure alone (`docker compose up -d --wait`). In CI, `--wait` is the readiness gate.
+- For the infrastructure alone use `make infra-up`: nothing depends on `postgres-init` there, so Compose (seen with v5.6.0)
+  reports its normal exit as a failure of `docker compose up -d --wait`. In CI, `--wait` is the readiness gate.
 
 **Verified (2026-12-11), from a clean environment:** a separate Compose project with new, empty volumes, and images
 rebuilt.

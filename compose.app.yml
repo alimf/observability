@@ -6,7 +6,8 @@
 #
 # Set COMPOSE_FILE=docker-compose.yml:compose.app.yml in .env to make plain `docker compose ...` include this file.
 #
-# Images: by default each service is built from the root Dockerfile and tagged observability/<service>:local. To run
+# Images: by default each service is built from the root Dockerfile and tagged observability/<service>:local
+# (IMAGE_PREFIX and IMAGE_TAG change the two ends for all services; the Makefile uses the same references). To run
 # an image built elsewhere, set <SERVICE>_IMAGE to an immutable reference (registry/name@sha256:...) and start with
 # `--no-build`; Compose then pulls that image instead of building:
 #   USER_SERVICE_IMAGE=registry.example.com/user-service@sha256:<digest> \
@@ -82,7 +83,7 @@ services:
 
   user-service:
     <<: *app
-    image: ${USER_SERVICE_IMAGE:-observability/user-service:local}
+    image: ${USER_SERVICE_IMAGE:-${IMAGE_PREFIX:-observability}/user-service:${IMAGE_TAG:-local}}
     build:
       context: .
       args:
@@ -112,7 +113,7 @@ services:
 
   order-service:
     <<: *app
-    image: ${ORDER_SERVICE_IMAGE:-observability/order-service:local}
+    image: ${ORDER_SERVICE_IMAGE:-${IMAGE_PREFIX:-observability}/order-service:${IMAGE_TAG:-local}}
     build:
       context: .
       args:
@@ -146,7 +147,7 @@ services:
 
   product-service:
     <<: *app
-    image: ${PRODUCT_SERVICE_IMAGE:-observability/product-service:local}
+    image: ${PRODUCT_SERVICE_IMAGE:-${IMAGE_PREFIX:-observability}/product-service:${IMAGE_TAG:-local}}
     build:
       context: .
       args:
@@ -179,7 +180,7 @@ services:
     # exec, unlike the other services: on amd64 Netty unpacks and loads its native epoll library from /tmp.
     tmpfs:
       - /tmp:rw,exec,nosuid,nodev,size=64m,mode=1777
-    image: ${API_GATEWAY_IMAGE:-observability/api-gateway:local}
+    image: ${API_GATEWAY_IMAGE:-${IMAGE_PREFIX:-observability}/api-gateway:${IMAGE_TAG:-local}}
     build:
       context: .
       args:
