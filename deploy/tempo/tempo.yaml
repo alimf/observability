@@ -11,6 +11,10 @@ distributor:
 storage:
   trace:
     backend: local
+    # On the volume too: new traces are only here until their block is complete. The default, /var/tempo/wal, is lost with
+    # the container.
+    wal:
+      path: /tmp/tempo/wal
     local:
       path: /tmp/tempo/traces
 

@@ -1,6 +1,7 @@
 # Dockerization: assessment and plan
 
-**Status:** Proposed (2026-12-10). Section 4 is the plan and section 5 lists the decisions to confirm.
+**Status:** Implemented and reviewed (2026-12-14). [Section 8](#8-independent-review-2026-12-14) has the verified results, the
+open findings and the verdict for CI. Section 4 describes the design, section 5 the decisions.
 
 **Progress:** steps 0–5 of the [implementation plan](#6-implementation-plan) are done: externalized configuration,
 `.env.example` and ignore rules; `.dockerignore`; the Gradle task `dockerArtifacts`; the root `Dockerfile`
@@ -24,6 +25,7 @@ Contents:
 5. [Implementation decisions](#5-implementation-decisions)
 6. [Implementation plan](#6-implementation-plan)
 7. [Out of scope](#7-out-of-scope)
+8. [Independent review](#8-independent-review-2026-12-14) (verified results, findings, CI readiness)
 
 ---
 
@@ -768,3 +770,101 @@ Each step is small, reviewable and keeps the host workflow working. Run `./gradl
 - Kubernetes manifests and Helm charts, production topology (HA, object storage, long retention: PLAN.md item 9).
 - TLS between services and service-to-service authentication (ADR-0008).
 - Changing any application behaviour, endpoint, metric or configuration key.
+
+---
+
+## 8. Independent review (2026-12-14)
+
+**Verdict: ready for the GitHub Actions work.** Building, testing, running and reusing the images works as designed. The
+one blocker, the image scan on Linux (F1), was fixed after the review, as was the loss of traces (F2).
+
+Reviewed: commit `2fcc82e`, from a fresh clone, with a separate Compose project, an empty BuildKit builder and new
+volumes. Machine: Apple silicon, Docker 29.8.2, Compose 5.6.0. The review itself changed no code or configuration. **F1 and F2
+were fixed the same day; the other findings are open.**
+
+### 8.1 Verified results
+
+| Area | Result |
+|---|---|
+| Build from source | user-service from nothing (no cached layers, Gradle or dependencies): 148 s. order-service after it: 34 s |
+| Build from a prebuilt jar | 5 s, Gradle doesn't run in Docker. All files in `/app` are identical to the source build's. A missing `SERVICE` or jar stops the build with a clear message |
+| Tests | `./gradlew build` from the clone: 371 tests, 0 failed, 0 skipped (Testcontainers ran) |
+| Infrastructure-only mode | `make infra-up`, four `bootRun`s, smoke test passed, `make infra-down` |
+| Container mode | `make stack-up BUILD=0` with new volumes: healthy after 59 s, including pulling the images. No restarts |
+| Startup order | postgres → postgres-init → services → gateway, and Tempo and Prometheus → Collector, each after the previous one was healthy or done |
+| API and database | Register, log in, create, read and cancel an order. Also 400, 401 (no token, forged token), 403, 409 and 503 (assistant without a key) as documented |
+| Metrics | All four services in Prometheus. 22 rules healthy, no alert firing. Collector: no failed exports |
+| Logs and traces | One trace covers all four services, with database spans. 6 log lines on stdout, the same 6 in Loki, every `trace_id`, `span_id` and `requestId` matching. Stdout is JSON only |
+| Grafana 11.2.0 | Prometheus, Loki and Tempo answer through its data sources. 42 dashboard queries: no errors, 33 with data, 9 for events that didn't happen (timeouts, assistant calls, ...) |
+| Non-root and restrictions | All four JVMs: UID 10001, no effective or bounding capabilities, `NoNewPrivs`, seccomp on. Writing to `/app` and `/etc` fails. `/tmp` is writable, and executable only in the gateway. No privileged container, no Docker socket, every port on `127.0.0.1` |
+| Limits | The JVMs see their limits: 2/1/1/1 CPUs, maximum heap 35% of the memory limit, no swap |
+| Heap exhausted | With a 24 MiB heap the JVM ends itself with exit code 3, which `on-failure` restarts |
+| Graceful shutdown | order-service stopped with 5 requests running: all 5 answered 201, stopped after 7 s, exit code 143 |
+| Restart | After SIGKILL to the JVM, Docker restarted it once, ready after about 20 s |
+| PostgreSQL outage | The three services: readiness 503, liveness 200, no restarts, ready about 3 s after the database started. The gateway stayed ready |
+| Hadolint, Compose | No findings; both configurations valid |
+| Trivy, our images | 0 Critical, 0 High, 57 Medium, 5 Low per image, none with a fix, no secrets. **amd64 for the first time** (user-service, api-gateway): the same |
+| amd64 | user-service and api-gateway ran under emulation in the stack and passed the smoke test. The gateway loaded Netty's epoll library from `/tmp`, so its `exec` exception is needed |
+| Data after `stack-down` and `stack-up` | Users, orders, metrics and logs: kept. Recent traces: lost in the review, kept since F2 was fixed |
+
+### 8.2 Reusing an image without rebuilding
+
+**Confirmed, for jobs on the same CPU architecture.** The four images were built once, pushed to a local registry and
+deleted locally. The stack then pulled them by digest and ran them with `--no-build`, and Trivy scanned the same digests.
+A `docker save`/`docker load` round trip also kept the image ID (files of 198 to 263 MB).
+
+- Configuration comes only from the environment, so the image that was tested is the one that can be deployed.
+- **Pass on the digest or the saved file; never rebuild in a later job.** A rebuild has the same files but another digest
+  (section 6, optional follow-ups).
+- Later jobs need `BUILD=0` and `<SERVICE>_IMAGE`: `make stack-up` builds by default.
+- An image built on an Apple machine is arm64. GitHub's standard Linux runners are amd64.
+
+### 8.3 Findings
+
+| # | Severity | Finding | Evidence | Suggested fix |
+|---|---|---|---|---|
+| F1 | **Fixed.** Was a blocker for the scan job | `validate_images.py scan` couldn't work on Linux as a normal user. Trivy ran as root without capabilities, so it could neither read the exported image (mode 600) nor write its report in a directory the runner owns. Docker Desktop's file sharing hid this | On a Linux Docker daemon (Docker in Docker, Alpine, UID 1001) the old script fails with `permission denied` | Done: `--cap-add DAC_OVERRIDE` for the Trivy container. There, `make image-scan` now passes, also when a report already exists |
+| F2 | **Fixed.** Was medium | **`stack-down` lost recent traces**, although the README says it keeps them. Tempo first wrote to `/var/tempo/wal`, which isn't on its volume | The smoke test's trace: 200 before, 404 after | Done: `storage.trace.wal.path: /tmp/tempo/wal` in `deploy/tempo/tempo.yaml`. A trace now survives `stack-down` and `stack-up`, and a SIGKILL to Tempo |
+| F3 | Medium, security | **The third-party images have many known vulnerabilities** (8.4), and are pinned by tag only, so their content can change | Trivy | Upgrade them one at a time, with digests. Until then keep the ports on loopback |
+| F4 | Low | Postgres, Prometheus, Tempo, Grafana and Alertmanager have no memory limit | `docker inspect` | Add limits from measurements |
+| F5 | Low | Dashboards edited in Grafana and silences in Alertmanager are lost with the container: neither has a volume | By reading | Accept, and say so in the README |
+| F6 | Low, security | Services start with the public default passwords, and user-service with temporary signing keys (R10), in any environment. Fine here, dangerous in a shared one | By reading | Refuse to start without them outside `local`, before any deployment |
+| F7 | Low | The `macbook` scrape target needs node_exporter on the host. On a Linux runner the name doesn't resolve and the target is down. No alert uses it | By reading | Remove it or make it optional |
+| F8 | Low | With the prebuilt path, nothing checks that the jar belongs to `SERVICE`. A mix-up gives a working image with the wrong `service.name` | By reading | Derive both from one variable in CI, as `make image-build-from-jar` does |
+
+**Unnecessary complexity:** nothing that should block or be rewritten.
+
+- `make image-scan` refreshes the Trivy databases once per service; one call for all images would do.
+- This document mixes the state before the work (sections 1 to 3), the design and the results, and repeats parts of the
+  four other container documents. Sections 1 to 3 could be archived.
+
+### 8.4 Third-party images
+
+Distinct CVEs, Trivy database of 2026-12-14, arm64. Not analysed one by one; almost all have a fix in a newer version.
+
+| Image | Critical | High |
+|---|---|---|
+| `grafana/grafana:11.2.0` | 7 | 80 |
+| `otel/opentelemetry-collector-contrib:0.116.1` | 7 | 79 |
+| `grafana/tempo:2.6.1` | 3 | 74 |
+| `prom/prometheus:v2.54.1` | 3 | 56 |
+| `prom/alertmanager:v0.27.0` | 2 | 49 |
+| `postgres:16-alpine` | 1 | 25 |
+| `grafana/loki:3.7.9` | 0 | 3 |
+
+### 8.5 Not verified
+
+- **A GitHub runner.** Everything ran in Docker Desktop, except the checks for F1: there `image-scan`, `image-lint` and
+  `compose-validate` passed on a Linux daemon. Builds and the stack itself haven't run on a Linux host.
+- amd64 on real hardware, and amd64 images of order- and product-service.
+- Free disk space on a runner: Trivy's databases alone take 3.6 GB.
+- Clicking from a trace to its logs and back in Grafana's UI. Only the queries behind it were run.
+- The assistant with a real API key, long-running load and memory leaks.
+- Builds while Maven Central or `snapshot.ubuntu.com` is down. Both are needed without a cache.
+
+### 8.6 Before and during the CI work
+
+1. **Done:** F1 and F2.
+2. **Soon, not blocking:** F3.
+3. **In the CI design:** build each image once, per architecture, and pass on its digest or file (8.2). `make` exits with 2
+   for every failure, so call `validate_images.py` directly where 1 (findings) and 2 (check didn't work) must differ.

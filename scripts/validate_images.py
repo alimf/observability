@@ -42,9 +42,14 @@ def run(command, **options):
 
 
 def trivy(*arguments, network=True):
-    """Trivy gets the exported image as a file, never the Docker socket."""
+    """Trivy gets the exported image as a file, never the Docker socket.
+
+    It runs as root, but on Linux root without DAC_OVERRIDE can't read the export or write the report in a directory that
+    belongs to the calling user. Docker Desktop's file sharing hides that.
+    """
     return run(['docker', 'run', '--rm', *([] if network else ['--network', 'none']), '--cap-drop', 'ALL',
-                '--security-opt', 'no-new-privileges', '-v', f'{CACHE_VOLUME}:/root/.cache', '-v', f'{REPORTS}:/reports',
+                '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges',
+                '-v', f'{CACHE_VOLUME}:/root/.cache', '-v', f'{REPORTS}:/reports',
                 '-v', f'{ROOT / ".trivyignore.yaml"}:/trivyignore.yaml:ro', TRIVY, *arguments])
 
 

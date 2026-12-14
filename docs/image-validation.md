@@ -48,7 +48,8 @@ Medium and lower findings are counted but don't fail. Everything is in `build/im
   ```
 
 - **Little access:** Hadolint gets the Dockerfile on stdin and has no network. Trivy gets an exported image file, never
-  the Docker socket.
+  the Docker socket. Its container has one capability, `DAC_OVERRIDE`: on Linux it otherwise can't use files of the user
+  who runs the script.
 
 ## 3. Databases and reproducibility
 
