@@ -16,7 +16,7 @@
 
 # Hardening of the third-party images (docs/container-security.md): only what each image was checked to work with. These
 # six run as a non-root user from the start and need no capability. Their root filesystem stays writable:
-# Grafana and Tempo write outside their volumes, and the rest wasn't worth a restriction that an image update can break.
+# Grafana writes outside a volume, and the rest wasn't worth a restriction that an image update can break.
 x-unprivileged: &unprivileged
   cap_drop: [ ALL ]
   security_opt: [ "no-new-privileges:true" ]

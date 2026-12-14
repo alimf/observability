@@ -104,7 +104,7 @@ private keys; none found. This was a pattern search, not a dedicated scanner.
 | api-gateway: `/tmp` with `exec` | Netty unpacks its native epoll library there and loads it. The image contains that library for x86_64 only. With `noexec`, an amd64 gateway would silently fall back to the slower NIO transport; arm64 uses NIO either way. amd64 itself wasn't run. |
 | postgres: starts as root with `DAC_OVERRIDE`, `SETGID`, `SETUID` | The official entrypoint looks through the data directory and then switches to the `postgres` user. Removing any of the three stops it from starting. The server itself runs as UID 70 without capabilities. |
 | tempo-init: root with `CHOWN` | A one-shot job that gives a new volume to Tempo's user. No network. |
-| Infrastructure: writable root filesystem | Grafana keeps its database in the container and Tempo writes to `/var/tempo`. Their writes can change with any image update, so read-only would need checking on every upgrade. |
+| Infrastructure: writable root filesystem | Grafana keeps its database in the container. Writes of these images can change with any image update, so read-only would need checking on every upgrade. |
 | `postgres-init`: passwords as `psql` arguments | Visible in `docker inspect`, like the environment of any container. Acceptable locally. |
 | Committed default passwords | Local-only values, so that the stack starts without setup. Ports are loopback-only. |
 | Grafana: anonymous viewer, `admin`/`admin` | Local convenience. |
